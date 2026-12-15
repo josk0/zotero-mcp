@@ -81,7 +81,7 @@ _LINE_START = r"(?:^|(?<=\f))"
 _SECTION_NUMBER = r"(?:\d{1,2}(?:\.\d{1,2})*|[IVXLC]{1,6})"
 _HEAD_START = (
     _LINE_START + r"(?:[ \t]*#+[ \t]*[*_]*(?:" + _SECTION_NUMBER + r"\.?[ \t]+[*_]*)?"
-    r"|[#*_ \t]*(?:" + _SECTION_NUMBER + r"\.[ \t]+[*_]*)?)"
+    r"|[#*_ \t]*(?:(?:" + _SECTION_NUMBER + r"\.|\d{1,2}(?:\.\d{1,2})+)[ \t]+[*_]*)?)"
 )
 # A heading line is not followed by a lower-case line: that is a wrapped entry ("51. Notes" /
 # "on method.").
@@ -370,18 +370,20 @@ def _snap_end(text: str, a: int, b: int) -> int:
                         ns += 1
                     end = br.end()
                     # The tail goes on the next line; past a blank line only when the line
-                    # stopped mid-entry.
-                    unfinished = bool(_UNFINISHED.search(text, last, br.start()))
+                    # stopped mid-entry or the tail line does not read as prose.
+                    unfinished = bool(_UNFINISHED.search(text, max(lo, last - 8), br.start()))
                     next_line = not _PARAGRAPH_BREAK.search(text, br.start(), ns)
                     tail_end = min(_line_end(text, ns), limit)
                     stop = _entry_stop(text, ns, tail_end)
                     first = stop if stop != -1 else tail_end
                     if ns < limit and (
                         unfinished
-                        or (_WRAPPED_TAIL.match(text, ns) and (next_line or not _PROSE_RUN.search(text, ns, first)))
+                        or (_WRAPPED_TAIL.match(text, ns) and (next_line or not _PROSE_RUN.search(text, ns, tail_end)))
                     ):
                         # The whole tail line, unless what follows its first full stop is prose.
                         end = first if _PROSE_RUN.search(text, first, tail_end) else tail_end
+                elif limit == n:
+                    end = n  # the line runs to the end of the text
                 else:
                     end = min(b, le)
             break
@@ -617,6 +619,7 @@ def find_reference_spans(text: str, section_marks: list[tuple[int, str | None]] 
             # between, is notes too.
             carried = (
                 0 <= notes_end
+                and notes_last > 0
                 and x - notes_end <= 2 * WINDOW
                 and notes_last < (_entry_number_range(text[x:y]) or (0, 0))[0] <= notes_last + 10
                 and not _headings(_LIST_HEADING, text, notes_end, x + STEP)

@@ -1187,3 +1187,37 @@ class TestRoundEight:
         kept = self.kept(text)
         assert tail.strip().split("\n")[-1] not in kept
         assert "The committee met again" in kept
+
+    def test_a_numbered_paragraph_after_a_blank_line_is_no_wrapped_tail(self):
+        after = "1. The authors declare no competing financial interests in connection with this work.\n"
+        text = self.RUN + "Smith, J. (2003). A title. https://doi.org/10.1/x\n\n" + after
+        assert after.strip() in self.kept(text)
+
+    def test_a_line_ending_after_an_initial_and_a_comma_is_unfinished(self):
+        text = (
+            self.RUN
+            + "Smith, J. (2003) A title, edited by Brown, K.,\nTotowa: Rowman & Littlefield.\n\nFollowing prose.\n"
+        )
+        kept = self.kept(text)
+        assert "Totowa" not in kept
+        assert "Following prose." in kept
+
+    def test_a_list_running_to_the_end_of_the_text_ends_there(self):
+        row = "Smith, J. A. (2001). A title of the work. Journal of Things 3(2): 101-145. "
+        tail = "Smith, J. (2001) On the long and varied development of trade in the early economic history of modern Europe."
+        assert "modern Europe" not in self.kept(row * 39 + tail)
+
+    def test_a_restarted_list_after_unnumbered_notes_is_no_continuation(self):
+        notes = "Notes\n" + "See Smith, J. (2001). A study. University Press, pp. 11-19.\n" * 45
+        gap = "\n\n" + "Plain prose sentence without dates or citations. " * 50 + "\n\n"
+        bib = "Further Reading\n" + "".join(
+            f"[{i}] Smith, J. A. (2001). A study of testing, part {i}. Journal of Things 3(2): 101-145.\n"
+            for i in range(1, 50)
+        )
+        text = body(3000) + "\n\n" + notes + gap + bib
+        spans = find_reference_spans(text)
+        assert any(a <= text.index("part 30.") < b for a, b in spans)
+
+    def test_a_dotted_section_number_needs_no_final_dot(self):
+        text = body(3000) + "\n\n7.2 Notes\n" + TestPortFindings.NOTES
+        assert find_reference_spans(text) == []
