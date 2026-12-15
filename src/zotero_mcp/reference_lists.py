@@ -546,7 +546,7 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
     for a, raw_b in candidates:
         a = max(_snap_start(text, a, counts, floor), floor)
         b = _snap_end(text, a, raw_b)
-        floor = max(b, raw_b)
+        floor = max(floor, b, raw_b)
         # Notes or list is decided on the whole stretch, before its end is refined: the
         # last note ("Ibid.") may be what shows it is notes.
         for x, y in _segments(text, a, max(b, raw_b)):
