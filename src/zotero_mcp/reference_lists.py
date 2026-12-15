@@ -83,7 +83,9 @@ _HEAD_START = (
     _LINE_START + r"(?:[ \t]*#+[ \t]*[*_]*(?:" + _SECTION_NUMBER + r"\.?[ \t]+[*_]*)?"
     r"|[#*_ \t]*(?:" + _SECTION_NUMBER + r"\.[ \t]+[*_]*)?)"
 )
-_HEAD_END = r"[*_ \t:.#]*\r?(?:$|(?=\f))"
+# A heading line is not followed by a lower-case line: that is a wrapped entry ("51. Notes" /
+# "on method.").
+_HEAD_END = r"[*_ \t:.#]*\r?(?:$|(?=\f))(?!\r?\n[ \t]*(?-i:[a-z]))"
 _LIST_HEADING = re.compile(
     _HEAD_START + r"(?:references|bibliography|works cited|literature cited"
     r"|literatur(?:verzeichnis)?)" + _HEAD_END,
@@ -228,11 +230,11 @@ def _snap_start(text: str, a: int, c: _Counts, floor: int = 0) -> int:
         h = headings[-1]
         if h >= a or all(c.any_signal(k) for k in range(h // STEP + 1, a // STEP)):
             return h
-    if a == 0 or text[a - 1] == "\n":
+    if a == 0 or text[a - 1] in "\n\f":
         return a
     # Forward, not back: a few entries left in cost less than body text taken out.
-    nl = text.find("\n", a, a + STEP)
-    return nl + 1 if nl != -1 else a
+    nl = _LINE_BREAK.search(text, a, a + STEP)
+    return nl.end() if nl else a
 
 
 # A line that looks like the heading of what follows a list: short, after a blank line or a
@@ -252,6 +254,24 @@ _LINE_BREAK = re.compile(r"[\n\f]")
 _SENTENCE_STOP = re.compile(r"\.(?:[ \t]|\r?\n|\f)")
 # How the wrapped tail of an entry starts on its own line: lower case, a digit, a bracket.
 _WRAPPED_TAIL = re.compile(r"[a-z\d(\[–-]")
+# Prose, not a citation: a word that titles and author lists rarely use, or four lower-case
+# words in a row.
+_PROSE_RUN = re.compile(
+    r"\b(?:is|are|was|were|that|this|not|we|it|which|but|they|would|can|could|has|have|there|because|if)\b"
+    r"|\b[a-z]+(?:[ \t]+[a-z]+){3}\b"
+)
+# A full stop that ends no entry: after an initial ("J. ") or an abbreviation ("pp.").
+_NO_STOP_BEFORE = re.compile(r"(?:\b[A-Z]|\b(?:pp?|eds?|vols?|nos?|trans|cf|vgl|Hg|Hrsg))$")
+
+
+def _entry_stop(text: str, lo: int, hi: int) -> int:
+    """End of the first full stop in ``[lo, hi)`` that ends an entry, or -1."""
+    for m in _SENTENCE_STOP.finditer(text, lo, hi):
+        if not _NO_STOP_BEFORE.search(text, max(0, m.start() - 6), m.start()):
+            return m.end()
+    return -1
+
+
 # A line that stops mid-entry: after a comma, "&", "in", "pp.", "doi:" and the like.
 _UNFINISHED = re.compile(r"(?:[,&:;(\[–-]|\b(?:and|in|of|eds?\.|pp\.))[ \t]*\r?$")
 _ENTRY_START = re.compile(
@@ -341,21 +361,27 @@ def _snap_end(text: str, a: int, b: int) -> int:
                 # its wrapped tail counts ("2000.", "(4), 329–361."), never the next paragraph.
                 limit = min(n, max(b, last) + STEP)
                 br = _LINE_BREAK.search(text, last - 1, limit)
-                stop = _SENTENCE_STOP.search(text, last - 1, br.end() if br else limit)
-                if stop:
-                    end = stop.end()
+                stop = _entry_stop(text, last - 1, br.end() if br else limit)
+                if stop != -1:
+                    end = stop
                 elif br:
                     ns = br.end()
                     while ns < limit and text[ns] in " \t\r\n\f":
                         ns += 1
                     end = br.end()
-                    if ns < limit and (_WRAPPED_TAIL.match(text, ns) or _UNFINISHED.search(text, last, br.start())):
-                        tail_end = _line_end(text, ns)
-                        if tail_end - ns <= _LONG_LINE:
-                            end = tail_end  # a short tail line goes whole: its first ". " may follow an initial
-                        else:
-                            stop = _SENTENCE_STOP.search(text, ns, limit)
-                            end = stop.end() if stop else end
+                    # The tail goes on the next line; past a blank line only when the line
+                    # stopped mid-entry.
+                    unfinished = bool(_UNFINISHED.search(text, last, br.start()))
+                    next_line = not _PARAGRAPH_BREAK.search(text, br.start(), ns)
+                    tail_end = min(_line_end(text, ns), limit)
+                    stop = _entry_stop(text, ns, tail_end)
+                    first = stop if stop != -1 else tail_end
+                    if ns < limit and (
+                        unfinished
+                        or (_WRAPPED_TAIL.match(text, ns) and (next_line or not _PROSE_RUN.search(text, ns, first)))
+                    ):
+                        # The whole tail line, unless what follows its first full stop is prose.
+                        end = first if _PROSE_RUN.search(text, first, tail_end) else tail_end
                 else:
                     end = min(b, le)
             break

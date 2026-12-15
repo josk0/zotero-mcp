@@ -1112,3 +1112,78 @@ class TestPortFindings:
         )
         assert tail.strip() in removed(text)
         assert self.AFTER in kept(text)
+
+
+class TestRoundEight:
+    """Outside review, round eight."""
+
+    RUN = "x" * 2999 + "\n" + "Smith, J. A. (2001). A title of the work. Journal of Things 3(2): 101-145. " * 40
+
+    @staticmethod
+    def kept(text):
+        spans = find_reference_spans(text, [])
+        pieces, at = [], 0
+        for a, b in spans:
+            pieces.append(text[at:a])
+            at = b
+        return "".join(pieces) + text[at:]
+
+    def test_a_paragraph_after_a_blank_line_is_no_wrapped_tail(self):
+        text = self.RUN + "Smith, J. (2003). A title. https://doi.org/10.1/x\n\n2024 marked the start of a new phase.\n"
+        assert "2024 marked the start of a new phase." in self.kept(text)
+
+    def test_a_wrapped_tail_ends_at_its_full_stop(self):
+        text = (
+            self.RUN
+            + "Smith, J. A title. Oxford University Press,\n2000. Publisher's note: the publisher remains neutral.\n"
+        )
+        kept = self.kept(text)
+        assert "2000." not in kept
+        assert "Publisher's note: the publisher remains neutral." in kept
+
+    def test_an_abbreviation_ending_the_line_is_no_full_stop(self):
+        text = self.RUN + "Smith, J. (2003). A title. Oxford University Press, pp.\n321.\n\nThe committee met again.\n"
+        kept = self.kept(text)
+        assert "321." not in kept
+        assert "The committee met again." in kept
+
+    def test_a_wrapped_numbered_entry_is_no_notes_heading(self):
+        def entry(i):
+            return f"{i}. Smith, J. A study (2001), 11–19.".ljust(49) + "\n"
+
+        text = (
+            "x" * 2999
+            + "\nReferences\n"
+            + "".join(entry(i) for i in range(1, 51))
+            + "51. Notes\non method. Smith, J. (2001), 11–19.\n"
+            + "".join(entry(i) for i in range(52, 111))
+        )
+        assert "Smith, J. A study" not in self.kept(text)
+
+    def test_a_list_after_page_breaks_only_starts_at_a_page_break(self):
+        text = (
+            "x" * 2990
+            + "\fThe committee's conclusion remains under seal.\f"
+            + "Smith, J. A study (2001), 11–19.\f" * 100
+        )
+        assert "The committee's conclusion remains under seal." in self.kept(text)
+
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            "Frankfurt a. M.\n\n1976.\n",
+            "accessed\n\n2008.\n",
+            "Utilitas 18\n\n(4), 329–361.\n",
+            "In J. Barkow,\n\nL. Cosmides, and J. Tooby, *The Adapted Mind*. Oxford, Oxford University Press, 19 – 136.\n",
+        ],
+    )
+    def test_a_citation_tail_goes_with_the_list(self, tail):
+        text = (
+            self.RUN
+            + "Smith, J. 2001, A title, "
+            + tail
+            + "\n\nThe committee met again and decided that it was over.\n"
+        )
+        kept = self.kept(text)
+        assert tail.strip().split("\n")[-1] not in kept
+        assert "The committee met again" in kept
