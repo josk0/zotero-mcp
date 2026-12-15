@@ -812,7 +812,9 @@ class TestRoundSix:
     def line(s):
         return s.ljust(49) + "\n"
 
-    @pytest.mark.parametrize("text", ["A." * 300_000, "9" * 600_000, "Ab.C" * 150_000])
+    @pytest.mark.parametrize(
+        "text", ["A." * 300_000, "9" * 600_000, "Ab.C" * 150_000, "Ab" * 150 + "– x. y. , 1990.\n"]
+    )
     def test_cues_are_counted_in_linear_time(self, text):
         import time
 
@@ -881,3 +883,17 @@ class TestRoundSix:
         assert find_reference_spans(body(4000) + "\n\n" + "\n\n".join(cite(i) for i in range(1, 34)))
         text = body(4000) + "\n\nNotes\n\n" + first + gap + second + "\n\n" + body(2000, 1)
         assert find_reference_spans(text) == []
+
+    def test_a_list_numbered_anew_after_notes_is_removed(self):
+        def cite(i):
+            return f"{i} {SURNAMES[i % 16]}, A. B. A study (Cambridge: Cambridge University Press, {1960 + i}), p. {i}."
+
+        def comment(i):
+            return f"{i} Taking point {i} out of the figures would not help, since voters object to any change."
+
+        notes = " ".join(comment(i) if i % 3 == 0 else cite(i) for i in range(1, 37))
+        gap = " " + "plain words of a long comment that holds no citation at all. " * 20
+        # The list's own numbering starts again; its first entry is lost to the start snap.
+        bibliography = "\n".join(cite(i).replace("Cambridge: ", "") for i in range(2, 40))
+        text = body(4000) + "\n\nNotes\n\n" + notes + gap + "\n" + bibliography + "\n\n" + body(2000, 1)
+        assert "A study (Cambridge University Press, 1990), p. 30." in removed(text)

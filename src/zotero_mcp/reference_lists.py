@@ -52,10 +52,19 @@ _YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?$", re.M
 # 2018."): counted as a cue only on a line that also holds two sentence breaks, the first
 # after a list of names, so a timeline ("Founded in Paris, 1990.") does not count.
 # The authors' sentence of such an entry: "A, B, and C." or a single name ("[1] Eugene A. Asarin").
-_AUTHORS = re.compile(
-    r"[\s\d.*_]*(?:\[[^\]\n]{0,60}\][\s.*_]*)?(?:(?:[A-Z][\w'’.-]{0,30}|and|&|et|al\.?|von|van|de|der|den|du|da|di|del|la|le|dos|bin)"
-    r"[ \t,]*){1,40}"
-)
+_AUTHOR_PARTICLES = frozenset("and & et al al. von van de der den du da di del la le dos bin".split())
+_AUTHOR_TOKEN = re.compile(r"[A-Z][\w'’.-]{0,30}")
+_AUTHOR_LABEL = re.compile(r"[\s\d.*_]*(?:\[[^\]\n]{0,60}\][\s.*_]*)?")
+
+
+def _is_author_list(text: str, a: int, b: int) -> bool:
+    """Whether ``text[a:b]`` is a list of names: capitalised words, initials and name
+    particles ("von", "and"), after an optional number or bracketed label."""
+    a = _AUTHOR_LABEL.match(text, a, b).end()
+    tokens = re.split(r"[ \t,]+", text[a:b].strip(" \t,"))
+    return 0 < len(tokens) <= 40 and all(t in _AUTHOR_PARTICLES or _AUTHOR_TOKEN.fullmatch(t) for t in tokens)
+
+
 _YEAR_LAST = re.compile(r", (?:1[89]|20)\d\d[a-z]?\.[ \t]*(?=\r?\n|\f|\Z)")
 # An author initial; place and era abbreviations (U.S., E.U., D.C., B.C.) are not initials.
 _INITIAL = re.compile(
@@ -126,7 +135,7 @@ class _Counts:
             floor = max(0, m.start() - _LONG_LINE)
             ls = max(text.rfind("\n", floor, m.start()), text.rfind("\f", floor, m.start())) + 1 or floor
             first = text.find(". ", ls, m.start())
-            if first != -1 and text.count(". ", first + 2, m.start()) >= 1 and _AUTHORS.fullmatch(text, ls, first):
+            if first != -1 and text.count(". ", first + 2, m.start()) >= 1 and _is_author_list(text, ls, first):
                 self.cues[min(m.start() // STEP, self.n_blocks - 1)] += 1
         self.initials = _block_counts(_INITIAL, text, self.n_blocks)
 
@@ -404,12 +413,14 @@ def _numbered_entries(segment: str) -> list[str]:
     return entries
 
 
-def _first_entry_number(segment: str) -> int | None:
-    """The number of the first entry of the segment's longest entry-number chain."""
+def _entry_number_range(segment: str) -> tuple[int, int] | None:
+    """First and last number of the segment's longest entry-number chain."""
     marks = list(_ENTRY_MARK.finditer(segment))
     at_line_start = [m for m in marks if m.start() == 0 or segment[m.start() - 1] in "\n\f"]
     best = _chain_marks(at_line_start) or _chain_marks(marks)
-    return int(best[0].group(1) or best[0].group(2)) if best else None
+    if not best:
+        return None
+    return int(best[0].group(1) or best[0].group(2)), int(best[-1].group(1) or best[-1].group(2))
 
 
 def _is_notes(text: str, a: int, b: int) -> bool:
@@ -500,6 +511,7 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     floor = 0
     notes_end = -1  # end of the last stretch found to be notes
+    notes_last = 0  # the last note number in it
     for a, raw_b in candidates:
         a = max(_snap_start(text, a, counts, floor), floor)
         b = _snap_end(text, a, raw_b)
@@ -514,15 +526,17 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
             # block: more and the trimmed text, not the list, made the stretch long enough).
             # A notes section can break into several dense stretches; one that starts
             # soon after a notes stretch and goes on with its numbering (its first entry
-            # is not 1), with no list heading between, is notes too.
+            # follows the last note, up to ten notes missed between), with no list heading
+            # between, is notes too.
             notes = (
                 0 <= notes_end
                 and x - notes_end <= 2 * WINDOW
-                and (_first_entry_number(text[x:y]) or 1) > 1
+                and notes_last < (_entry_number_range(text[x:y]) or (0, 0))[0] <= notes_last + 10
                 and not _headings(_LIST_HEADING, text, notes_end, x + STEP)
             ) or _is_notes(text, x, y)
             if notes and y - x >= MIN_SPAN:  # a short piece is too little to go on
                 notes_end = y
+                notes_last = (_entry_number_range(text[x:y]) or (0, notes_last))[1]
             if y - x >= MIN_SPAN and y_cut - x >= MIN_SPAN - STEP and not notes and not _reads_as_prose(text, x, y_cut):
                 if spans and spans[-1][1] == x:
                     spans[-1] = (spans[-1][0], y_cut)
