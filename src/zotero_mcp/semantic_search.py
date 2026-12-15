@@ -827,6 +827,13 @@ def warmup_reranker(config_path: str | None = None) -> bool:
 _PAGE_SEPARATOR = PAGE_SEPARATOR
 
 
+def _config_flag(value: Any) -> bool:
+    """A boolean setting from config.json, where a quoted "false" must not read as on."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes", "on")
+    return bool(value)
+
+
 def split_into_passages(
     text: str,
     chunk_size: int = 1500,
@@ -5288,7 +5295,7 @@ class ZoteroSemanticSearch:
         )
         passages: list[tuple[str, int, int]] = []
         spans: list[tuple[int, int]] = []
-        if self._chunking_config.get("strip_reference_lists"):
+        if _config_flag(self._chunking_config.get("strip_reference_lists")):
             # Offsets stay offsets into the whole text, so page and section hold.
             spans = find_reference_spans(text)
             if spans:
@@ -9217,7 +9224,7 @@ class ZoteroSemanticSearch:
             },
             "chunking": {
                 "enabled": self._chunking_enabled,
-                "strip_reference_lists": bool(self._chunking_config.get("strip_reference_lists", False)),
+                "strip_reference_lists": _config_flag(self._chunking_config.get("strip_reference_lists")),
                 "max_tokens": getattr(self.chroma_client, "embedding_max_tokens", None),
             },
             "should_update": self.should_update_database(),

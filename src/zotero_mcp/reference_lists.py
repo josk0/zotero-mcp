@@ -32,9 +32,8 @@ NOTES_MIN_NOTE_OPENING = 0.2
 
 _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
 _CUE = re.compile(
-    r"\bpp?\.\s*\d|\bdoi\b|doi\.org|University Press|\bPress\b|\bvol\.|\bVerlag\b"
-    r"|\d+\s*[–-]\s*\d+\.|\(eds?\.\)|\bJournal of\b",
-    re.I,
+    r"\b[Pp]p?\.\s*\d|\b[Dd][Oo][Ii]\b|doi\.org|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
+    r"|\d+\s*[–-]\s*\d+\.|\([Ee]ds?\.\)|\bJournal of\b",
 )
 _INITIAL = re.compile(r"\b[A-Z]\.(?:\s?[A-Z]\.)?[,\s]")
 # Headings stand alone on a line; a page break (form feed) also starts one.
@@ -119,9 +118,13 @@ def _candidate_stretches(text: str) -> list[tuple[int, int]]:
     return trimmed
 
 
-def _snap_start(text: str, a: int) -> int:
-    """Move a stretch's start to a list heading close before it, else to the next line start."""
-    lo, hi = max(0, a - WINDOW), min(len(text), a + STEP)
+def _snap_start(text: str, a: int, floor: int = 0) -> int:
+    """Move a stretch's start to a list heading close before it, else to the next line start.
+
+    Never before ``floor``, the end of the previous candidate (kept or not), so a stretch
+    cannot reach back into one that was kept as notes.
+    """
+    lo, hi = max(floor, a - WINDOW), min(len(text), a + STEP)
     headings = sorted(
         [m.start() for m in _LIST_HEADING.finditer(text, lo, hi)]
         + [m.start() for m in _MIXED_HEADING.finditer(text, lo, hi)]
@@ -196,10 +199,10 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
     if not text or len(text) < MIN_SPAN:
         return []
     spans: list[tuple[int, int]] = []
+    floor = 0
     for a, b in _candidate_stretches(text):
-        a = _snap_start(text, a)
-        if spans and a < spans[-1][1]:
-            a = spans[-1][1]
+        a = max(_snap_start(text, a, floor), floor)
+        floor = b
         if b - a < MIN_SPAN:
             continue
         for x, y in _segments(text, a, b):

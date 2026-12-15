@@ -388,3 +388,36 @@ def test_dated_discursive_notes_are_kept():
     assert _candidate_stretches(text)
     assert "who argues" in kept(text)
     assert "who argues" not in removed(text)
+
+
+class TestRoundTwo:
+    def test_press_in_its_ordinary_sense_is_no_citation_cue(self):
+        unit = (
+            "In 1998 and 1999 the press reported on the committee, and the press asked again "
+            "in 2001, 2002, 2003 and 2004 whether the press office would answer. "
+        )
+        text = body(3000) + "\n\n" + unit * 30 + "\n\n" + body(3000, 2)
+        assert find_reference_spans(text) == []
+
+    def test_a_list_does_not_reach_back_into_kept_notes(self):
+        text = body(9000) + endnotes(60) + "\n" + bibliography(40, heading="References")
+        k = kept(text)
+        for i in (57, 58, 59, 60):
+            assert f"\n{i}. " in k
+
+    def test_quoted_false_is_off(self):
+        from zotero_mcp.semantic_search import _config_flag
+
+        assert _config_flag("false") is False
+        assert _config_flag("true") is True
+        assert _config_flag(None) is False
+        assert _config_flag(True) is True
+
+    def test_blank_region_between_spans_gives_no_passage(self):
+        left, blank, right = body(3000), "   \n\n  ", body(3000, 1)
+        text = left + blank + right
+        spans = [(len(left), len(left) + len(blank))]
+        passages = split_into_passages_excluding(text, spans, 1500, 200, 100)
+        assert passages
+        assert all(t.strip() for t, _, _ in passages)
+        assert all(not (a < spans[0][1] and b > spans[0][0]) for _, a, b in passages)
