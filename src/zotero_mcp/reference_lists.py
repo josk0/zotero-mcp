@@ -243,6 +243,8 @@ _LONG_LINE = 400
 
 _RUN_GAP = 300  # most chars between two signs inside run-together entries
 _LINE_BREAK = re.compile(r"[\n\f]")
+# The end of a sentence in run-together text: a full stop before a space or a line's end.
+_SENTENCE_STOP = re.compile(r"\.(?:[ \t]|\r?\n|\f|\Z)")
 _ENTRY_START = re.compile(
     r"[ \t*_]*(?:\[?\d{1,3}[\].)]|\d{1,3}\s+[A-Z][\w'’-]+\s[A-Z]{1,3}\b|[A-Z][\w'’-]+,\s|[A-Z][\w'’.-]+(?: [A-Z][\w'’.-]+){1,3},|[—–-]{2,}|_{3,}|—)"
 )
@@ -326,8 +328,10 @@ def _snap_end(text: str, a: int, b: int) -> int:
                     break
                 last = at
             if last != -1:
-                stop = text.find(". ", last - 1, min(n, max(b, last) + STEP))
-                end = stop + 2 if stop != -1 else min(b, le)
+                # The full stop may end the line: then the list ends there, not at a
+                # sentence of the next paragraph.
+                stop = _SENTENCE_STOP.search(text, last - 1)
+                end = stop.end() if stop and stop.start() < max(b, last) + STEP else min(b, le)
             break
         if _entry_line(text, ls, le, a) and (_entry_starts(text, ls, a) or not _after_prose(text, lo, ls)):
             end = le

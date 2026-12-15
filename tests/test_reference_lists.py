@@ -1037,3 +1037,16 @@ class TestRealDataRegressions:
         line = f"{authors}, and Ada Lovelace. A study of computing. In Proceedings of Computing, 2021."
         assert len(line) > 400
         assert sum(_Counts(line + "\n").cues) >= 2
+
+
+class TestPortFindings:
+    """Cases found while porting the detector to another project."""
+
+    ROW = "Smith, J. A. (2001). A title of the work. Journal of Things 3(2): 101-145. "
+    AFTER = "This paragraph is plain prose that follows the list. It has sentences. More words here.\n"
+
+    @pytest.mark.parametrize("gap", ["\n\n", "\n"])
+    def test_a_run_together_list_ending_its_line_ends_there(self, gap):
+        text = "Intro prose.\n\n" + (self.ROW * 40).rstrip() + gap + self.AFTER
+        assert find_reference_spans(text)
+        assert self.AFTER in kept(text)
