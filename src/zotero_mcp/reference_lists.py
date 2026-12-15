@@ -54,7 +54,7 @@ _YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?\f?$", r
 # after a list of names, so a timeline ("Founded in Paris, 1990.") does not count.
 # The authors' sentence of such an entry: "A, B, and C." or a single name ("[1] Eugene A. Asarin").
 _AUTHOR_PARTICLES = frozenset("and & et al al. von van de der den du da di del la le dos bin".split())
-_AUTHOR_TOKEN = re.compile(r"[^\W\d_][\w'’.-]{0,30}")
+_AUTHOR_TOKEN = re.compile(r"[^\W\d_][\w'’.\u2010\u2011-]{0,30}")
 _AUTHOR_LABEL = re.compile(r"[\s*_]*(?:\[[^\]\n]{0,60}\]|\(?\d{1,3}[.)]?)?[\s.*_]*")
 
 
@@ -75,19 +75,18 @@ _INITIAL = re.compile(
 )
 # Headings stand alone on a line; a page break (form feed) also starts one.
 _LINE_START = r"(?:^|(?<=\f))"
+# A heading may carry its section number ("7. Notes", "VII. REFERENCES", "## 7.2 Bibliography").
+_HEAD_START = _LINE_START + r"[#*_ \t]*(?:(?:\d{1,2}(?:\.\d{1,2})*\.?|[IVXLC]{1,6}\.?)[ \t]+[*_]*)?"
+_HEAD_END = r"[*_ \t:.#]*\r?(?:$|(?=\f))"
 _LIST_HEADING = re.compile(
-    _LINE_START + r"[#*_ \t]*(?:references|bibliography|works cited|literature cited"
-    r"|literatur(?:verzeichnis)?)[*_ \t:.]*\r?(?:$|(?=\f))",
+    _HEAD_START + r"(?:references|bibliography|works cited|literature cited"
+    r"|literatur(?:verzeichnis)?)" + _HEAD_END,
     re.I | re.M,
 )
-_NOTES_HEADING = re.compile(
-    _LINE_START + r"[#*_ \t]*(?:notes|endnotes|anmerkungen)[*_ \t:.]*\r?(?:$|(?=\f))", re.I | re.M
-)
+_NOTES_HEADING = re.compile(_HEAD_START + r"(?:notes|endnotes|anmerkungen)" + _HEAD_END, re.I | re.M)
 # A heading that names both: where a stretch starts and where it is cut, but whether it is
 # kept is left to its content (it may hold notes or only citations).
-_MIXED_HEADING = re.compile(
-    _LINE_START + r"[#*_ \t]*(?:notes and references|references and notes)[*_ \t:.]*\r?(?:$|(?=\f))", re.I | re.M
-)
+_MIXED_HEADING = re.compile(_HEAD_START + r"(?:notes and references|references and notes)" + _HEAD_END, re.I | re.M)
 # An entry number at a line start or after whitespace: 1.  1)  [1]  or a bare 1, before a
 # capital (any script) or a note's lower-case opening (vgl., ebd., cf., ibid., id., see).
 _ENTRY_MARK = re.compile(
@@ -246,7 +245,7 @@ _LINE_BREAK = re.compile(r"[\n\f]")
 # The end of a sentence in run-together text: a full stop before a space or a line's end.
 _SENTENCE_STOP = re.compile(r"\.(?:[ \t]|\r?\n|\f|\Z)")
 _ENTRY_START = re.compile(
-    r"[ \t*_]*(?:\[?\d{1,3}[\].)]|\d{1,3}\s+[A-Z][\w'’-]+\s[A-Z]{1,3}\b|[A-Z][\w'’-]+,\s|[A-Z][\w'’.-]+(?: [A-Z][\w'’.-]+){1,3},|[—–-]{2,}|_{3,}|—)"
+    r"[ \t*_]*(?:\[?\d{1,3}[\].)]|\d{1,3}\s+[A-Z][\w'’\u2010\u2011-]+\s[A-Z]{1,3}\b|[A-Z][\w'’\u2010\u2011-]+,\s|[A-Z][\w'’.\u2010\u2011-]+(?: [A-Z][\w'’.\u2010\u2011-]+){1,3},|[—–-]{2,}|_{3,}|—)"
 )
 _SENTENCE_LINE = re.compile(r"[ \t]*[A-Z][^\n]*[.!?][\"”’)]?[ \t]*\r?\n?$")
 # A year as an entry carries it: "(2001)" or "..., 2018." (not "in 2020.").

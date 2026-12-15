@@ -1060,3 +1060,26 @@ class TestPortFindings:
         text = "Intro prose.\n\n" + (self.ROW * 40).rstrip() + gap + self.AFTER
         assert find_reference_spans(text)
         assert self.AFTER in kept(text)
+
+    NOTES = "".join(f"{i}. Smith, J. A. 2001. A Title. Journal 3(2): 101-145.\n" for i in range(1, 60))
+
+    @pytest.mark.parametrize(
+        "heading", ["7. Notes", "7 Notes", "VII. NOTES", "## 7. Notes", "**7. Notes**", "Notes ##"]
+    )
+    def test_a_numbered_notes_heading_keeps_the_notes(self, heading):
+        text = body(3000) + "\n\n" + heading + "\n" + self.NOTES
+        assert find_reference_spans(text) == []
+
+    @pytest.mark.parametrize("heading", ["7. References", "VII. REFERENCES", "7.2 Bibliography"])
+    def test_a_numbered_list_heading_goes_with_its_list(self, heading):
+        text = body(3000) + "\n\n" + heading + "\n" + bibliography(40, None) + "\n\nAppendix\n\n" + body(2000, 1)
+        assert heading in removed(text)
+
+    @pytest.mark.parametrize("hyphen", ["‐", "‑"])
+    def test_surnames_with_unicode_hyphens_read_as_names(self, hyphen):
+        from zotero_mcp.reference_lists import _ENTRY_START, _is_author_list
+
+        line = f"Lévi{hyphen}Strauss, C. 1962. La pensée sauvage. Paris: Plon."
+        assert _ENTRY_START.match(line)
+        authors = f"Jean{hyphen}Paul Sartre, Simone de Beauvoir"
+        assert _is_author_list(authors, 0, len(authors))
