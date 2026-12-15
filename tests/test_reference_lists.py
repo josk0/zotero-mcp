@@ -677,3 +677,45 @@ def test_records_with_the_setting_off_are_those_of_v0_18_0(monkeypatch, strip):
         recs = _records(search, ss, text)
         digest = hashlib.sha256(json.dumps(recs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         assert digest == _V0_18_0_RECORDS[name], name
+
+
+class TestComputerScienceLists:
+    """Entries with full first names, no "pp.", the year last, or volume(issue):pages."""
+
+    STYLES = [
+        "{s} Name, Other Person, and Third Author. A study of things, part {i}. In Proceedings of KDD, {y}.",
+        "{s} N, Person O (2018) A study of things, part {i}. Philos Technol {v}({i}):543-556",
+        "{s} Name and Other Person. A study of things, part {i}. arXiv preprint arXiv:16{i:02d}.06565, {y}.",
+    ]
+
+    @pytest.mark.parametrize("style", STYLES)
+    def test_a_list_in_this_style_is_found(self, style):
+        rows = [style.format(s=SURNAMES[i % 16], i=i, y=1990 + i, v=10 + i) for i in range(1, 41)]
+        text = body(6000) + "\n\n## References\n\n" + "\n\n".join(rows) + "\n"
+        assert "part 20" in removed(text)
+        assert "part 40" in removed(text)
+
+    def test_prose_ending_in_a_year_is_not_a_list(self):
+        prose = "".join(f"The second survey of the committee was published in Paris, {1990 + i}.\n" for i in range(60))
+        assert find_reference_spans(body(4000) + prose + body(2000, 1)) == []
+
+
+def test_superscript_note_numbers_are_notes():
+    notes = [
+        f"(<sup>{i}</sup>) An excellent overview of point {i} is in {SURNAMES[i % 16]}, *A Study* (Cambridge: Cambridge University Press, {1980 + i})."
+        for i in range(1, 40)
+    ]
+    for i in range(3, 40, 4):
+        notes[i - 1] = f"(<sup>{i}</sup>) On this see the discussion above."
+    text = body(4000) + "\n\n" + " ".join(notes) + "\n"
+    assert find_reference_spans(text) == []
+
+
+@pytest.mark.parametrize("opening", ["For example, Smith shows this.", "But see Smith, who disagrees."])
+def test_a_formula_opening_in_a_few_notes_keeps_them(opening):
+    from zotero_mcp.reference_lists import _is_notes
+
+    notes = [f"{i}. Smith, J. A study (2001), 11–19." for i in range(1, 31)]
+    notes[9] = f"10. {opening}"
+    seg = "\n".join(notes)
+    assert _is_notes(seg, 0, len(seg))

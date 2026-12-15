@@ -40,11 +40,16 @@ _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
 # A page range ends an entry ("123–145."); a decimal range ("0.31-0.53") is no cue.
 _CUE = re.compile(
     r"\b[Pp]p?\.\s*\d|\b[Dd][Oo][Ii]\b|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
-    r"|(?<![.,])\d+\s*[–-]\s*\d+\.(?!\d)|\([Ee]ds?\.\)|\bJournal of\b",
+    r"|(?<![.,])\d+\s*[–-]\s*\d+\.(?!\d)|\([Ee]ds?\.\)|\bJournal of\b"
+    r"|\b\d+\s?\(\d+\):\s?\d+|\barXiv\b|\bIn Proc(?:eedings|\.)",
 )
-# An author initial; place and era abbreviations (U.S., E.U., D.C., B.C.) are not initials.
 # A line that ends with a year, as entries without page numbers do ("..., 31, 2018.").
 _YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?$", re.M)
+# An entry that ends with its year, as computer-science entries do ("Authors. Title. Venue,
+# 2018."): counted as a cue only on a line that also holds two sentence breaks, so a
+# timeline ("Founded in Paris, 1990.") does not count.
+_YEAR_LAST = re.compile(r", (?:1[89]|20)\d\d[a-z]?\.[ \t]*\r?$", re.M)
+# An author initial; place and era abbreviations (U.S., E.U., D.C., B.C.) are not initials.
 _INITIAL = re.compile(
     r"(?<![A-Z]\.)\b(?!(?:U\.[SKN]|E\.U|D\.C|A\.D|B\.C|A\.M|P\.M)(?![a-z]))[A-Z]\.(?:\s?[A-Z]\.)?[,\s]"
 )
@@ -66,7 +71,7 @@ _MIXED_HEADING = re.compile(
 # An entry number at a line start or after whitespace: 1.  1)  [1]  or a bare 1, before a
 # capital (any script) or a note's lower-case opening (vgl., ebd., cf., ibid., id., see).
 _ENTRY_MARK = re.compile(
-    r"(?:^|(?<=\s))\[?(\d{1,3})[\].)]?\s+"
+    r"(?:^|(?<=\s))(?:\[?(\d{1,3})[\].)]?|\(?<sup>(\d{1,3})</sup>\)?)\s+"
     r"(?=[^\W\d_a-z]|[\"“‘*(\[]|(?:vgl|ebd|cf|ibid|id|see|siehe)\b)",
     re.M,
 )
@@ -109,6 +114,10 @@ class _Counts:
         self.n_blocks = (self.n + STEP - 1) // STEP
         self.years = _block_counts(_YEAR, text, self.n_blocks)
         self.cues = _block_counts(_CUE, text, self.n_blocks)
+        for m in _YEAR_LAST.finditer(text):
+            ls = text.rfind("\n", max(0, m.start() - _LONG_LINE), m.start()) + 1
+            if text.count(". ", ls, m.start()) >= 2:
+                self.cues[min(m.start() // STEP, self.n_blocks - 1)] += 1
         self.initials = _block_counts(_INITIAL, text, self.n_blocks)
 
     def any_signal(self, blk: int) -> bool:
@@ -207,6 +216,16 @@ _PARAGRAPH_BREAK = re.compile(r"\n[ \t\r]*\n|\f")
 _LONG_LINE = 400
 
 
+_RUN_GAP = 300  # most chars between two signs inside run-together entries
+_LINE_BREAK = re.compile(r"[\n\f]")
+
+
+def _line_end(text: str, pos: int) -> int:
+    """End of the line at ``pos``: after its newline or page break, or the text's end."""
+    m = _LINE_BREAK.search(text, pos)
+    return len(text) if m is None else m.end()
+
+
 def _entry_line(text: str, ls: int, le: int, a: int) -> bool:
     """Whether the line ``text[ls:le]`` reads as part of a list entry.
 
@@ -237,14 +256,22 @@ def _snap_end(text: str, a: int, b: int) -> int:
     n = len(text)
     # Finish the line the block edge cut, if it ends within a block, then take the lines
     # after it that read as entries (the vote can stop an entry or two short).
+    # An entry's continuation lines carry no sign ("of voting',"), so up to two lines
+    # without one may come between entry lines.
     eol = text.find("\n", b, min(n, b + STEP)) if b < n else -1
     hi = n if b >= n else (eol + 1 if eol != -1 else b)
-    while hi < min(n, b + 2 * STEP):
-        nxt = text.find("\n", hi)
-        nle = n if nxt == -1 else nxt + 1
-        if nle - hi > _LONG_LINE or not _entry_line(text, hi, nle, a):
+    pos, gap = hi, 0
+    while pos < min(n, b + 2 * STEP):
+        nle = _line_end(text, pos)
+        if nle - pos > _LONG_LINE:
             break
-        hi = nle
+        if _entry_line(text, pos, nle, a):
+            hi, gap = nle, 0
+        elif text[pos:nle].strip():
+            gap += 1
+            if gap > 2:
+                break
+        pos = nle
     lo = max(a, b - WINDOW)
     end = None
     le = hi
@@ -254,12 +281,15 @@ def _snap_end(text: str, a: int, b: int) -> int:
         if le - ls > _LONG_LINE:
             # Run-together entries: the end of the last sentence holding a sign. A cue may
             # have taken the full stop itself ("123-145."), so look from just before it.
-            last = max(
-                (m.end() for pat in (_CUE, _INITIAL, _YEAR) for m in pat.finditer(text, max(ls, lo), min(le, b))),
-                default=-1,
-            )
+            # Signs past the block edge still count while they come as close as entries do.
+            signs = sorted(m.end() for pat in (_CUE, _INITIAL, _YEAR) for m in pat.finditer(text, max(ls, lo), le))
+            last = -1
+            for at in signs:
+                if at > b and (last == -1 or at - last > _RUN_GAP or at > b + 2 * STEP):
+                    break
+                last = at
             if last != -1:
-                stop = text.find(". ", last - 1, min(n, b + STEP))
+                stop = text.find(". ", last - 1, min(n, max(b, last) + STEP))
                 end = stop + 2 if stop != -1 else min(b, le)
             break
         if _entry_line(text, ls, le, a):
@@ -293,7 +323,7 @@ def _chain_marks(marks: list[re.Match[str]]) -> list[re.Match[str]]:
     """
     chains: dict[int, list[re.Match[str]]] = {}
     for m in marks:
-        num = int(m.group(1))
+        num = int(m.group(1) or m.group(2))
         prev = chains.get(num - 1)
         if prev and m.start() - prev[-1].start() > 2 * WINDOW:
             prev = None
@@ -350,6 +380,16 @@ def _segments(text: str, a: int, b: int) -> list[tuple[int, int]]:
     return [(x, y) for x, y in zip(bounds, bounds[1:]) if y > x]
 
 
+def _stands_as_heading(text: str, pos: int) -> bool:
+    """Whether the heading line at ``pos`` stands apart: after a blank line or a page break,
+    or capitalised after a line that ends a sentence or an entry."""
+    before = text[max(0, pos - 200) : pos].rstrip(" \t*#_")
+    if pos == 0 or not before or before.endswith("\f") or re.search(r"\n[ \t]*\r?\n$", before):
+        return True
+    first = re.match(r"[\s#*_]*(\w)", text[pos : pos + 40])
+    return bool(first and first.group(1).isupper() and re.search(r"[.)\]][ \t]*\r?\n$", before))
+
+
 def find_reference_spans(text: str) -> list[tuple[int, int]]:
     """The ``[start, end)`` ranges of ``text`` that are reference lists, sorted and disjoint.
 
@@ -365,7 +405,13 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
         return []
     # A recognised section heading other than "References" (Appendix, a new chapter) ends
     # a list.
-    stops = [pos for pos, label in _section_offsets(text) if label != "References"]
+    # The section parser also labels a lone word inside a list ("introduction" in an entry
+    # split one word per line), so the heading must stand apart from the lines before it.
+    stops = [
+        pos
+        for pos, label in _section_offsets(text)
+        if label not in (None, "References") and _stands_as_heading(text, pos)
+    ]
     spans: list[tuple[int, int]] = []
     floor = 0
     for a, raw_b in candidates:
