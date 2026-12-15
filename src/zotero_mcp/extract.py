@@ -914,7 +914,7 @@ class _RejectedPage:
     """A page pdf-inspector rejects: blank and flagged, so the recovery routes read it."""
 
     def __init__(self, page: int):
-        self.page, self.markdown, self.needs_ocr, self.ocr_reason = page, "", True, None
+        self.page, self.markdown, self.needs_ocr, self.ocr_reason = page, "", True, "parser_rejected"
 
 
 class _PagesOneByOne:
@@ -922,35 +922,67 @@ class _PagesOneByOne:
         self.pages = pages
 
 
+#: Parser calls the split read may spend on one document. Each call parses the
+#: whole file again (about 1 s for a 950-page scanned book), so pages still
+#: unresolved when the budget runs out are treated as rejected and left to
+#: PyMuPDF's recovery rather than read one by one.
+_SPLIT_READ_MAX_CALLS = 48
+
+
 def _pages_one_by_one(pdf_inspector, path: str, wanted: list[int] | None):
-    """A document pdf-inspector rejects as a whole, read one page at a time.
+    """A document pdf-inspector rejects as a whole, read in parts.
 
     Some Ghostscript 8 and 9 files hold a few pages its parser rejects, and
     such a page fails the whole document and the plain-text pass with it,
     while the other pages read alone (2 of 38 pages, 36 of 146, in a library
-    of 10,000 PDFs: four files). Each rejected page comes back blank and
-    flagged, for PyMuPDF's text-layer recovery. None when the page count is
-    unknown or no page reads, so the caller raises the original error.
+    of 10,000 PDFs: four files). A rejected range is split in halves until
+    the rejected pages are found, within ``_SPLIT_READ_MAX_CALLS`` calls.
+    Each rejected page comes back blank and flagged, for PyMuPDF's
+    text-layer recovery. Only parse errors (``ValueError``) count as a
+    rejection; anything else propagates. None when the page count is unknown
+    or no page reads, so the caller raises the original error.
     """
     try:
-        numbers = wanted if wanted is not None else range(pdf_page_count(path))
-    except Exception:
+        numbers = list(wanted) if wanted is not None else list(range(pdf_page_count(path)))
+    except ValueError:
         return None
-    pages, read = [], 0
-    for number in numbers:
-        try:
-            page = pdf_inspector.extract_pages_markdown(path, pages=[number]).pages[0]
-            read += 1
-        except Exception:
-            page = _RejectedPage(number)
-        pages.append(page)
-    if not read:
+    pages: dict[int, object] = {}
+    calls = 0
+
+    def read(part: list[int]) -> None:
+        nonlocal calls
+        if len(part) > 1 and calls < _SPLIT_READ_MAX_CALLS:
+            middle = len(part) // 2
+            for half in (part[:middle], part[middle:]):
+                if calls >= _SPLIT_READ_MAX_CALLS:
+                    pages.update((number, _RejectedPage(number)) for number in half)
+                    continue
+                calls += 1
+                try:
+                    parsed = pdf_inspector.extract_pages_markdown(path, pages=half).pages
+                except ValueError:
+                    read(half)
+                    continue
+                if [page.page for page in parsed] != half:
+                    raise ValueError(f"pdf-inspector returned pages {[p.page for p in parsed]} for {half}")
+                pages.update((page.page, page) for page in parsed)
+            return
+        # A single page here failed alone; a longer range is what the budget left unresolved.
+        for number in part:
+            pages[number] = _RejectedPage(number)
+
+    if len(numbers) == 1:
+        return None  # the one page is what failed
+    read(numbers)
+    ordered = [pages[number] for number in numbers]
+    rejected = sum(isinstance(page, _RejectedPage) for page in ordered)
+    if rejected == len(ordered):
         return None
     logger.info(
-        "pdf-inspector could not parse %s as a whole; read it page by page (%d of %d pages rejected)",
-        path, len(pages) - read, len(pages),
+        "pdf-inspector could not parse %s as a whole; read it in parts (%d of the %d pages read rejected, %d parser calls)",
+        path, rejected, len(ordered), calls,
     )
-    return _PagesOneByOne(pages)
+    return _PagesOneByOne(ordered)
 
 
 def extract_pdf(
