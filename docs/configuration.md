@@ -310,6 +310,17 @@ Passage chunking also indexes each item as several overlapping passages, in a se
 | `chunk_size` | `1500` | Target passage length in characters. |
 | `overlap` | `200` | Characters shared between neighbouring passages. |
 | `max_chunks_per_item` | `20` | Passages kept per file. Text past the last passage is not indexed. |
+| `strip_reference_lists` | `false` | Leave reference lists and bibliographies out of the passages. See below. |
+
+#### Leaving reference lists out
+
+A bibliography indexed as passages matches searches by the titles it lists, not by what the document says, so its passages crowd search results and cost index space and embedding calls. With `strip_reference_lists` on, the passages of each file are made from its text without the stretches that read as reference lists: at least 2,000 characters where most of the text is dense with years, citation cues (`pp.`, `doi`, `University Press`, page ranges) or author initials. Lists are found with or without a heading, at the end of a paper and at the end of each chapter of a book, and in any numbering (`1.`, `1)`, `[1]` or none).
+
+Endnote sections are kept, because notes often hold the author's own argument. A numbered section counts as notes when at least a fifth of its entries have no year (`Ibid.`, short forms, comments), or when at least a fifth open the way notes do (`See`, `Cf.`, `On this`, `I`, ...); bibliography entries begin with an author and nearly always have a year. A section under a `Notes` or `Endnotes` heading is kept too.
+
+The file's own record keeps its whole text, and passage offsets, pages and sections still refer to the whole text. A single footnote dense with citations, inside body text, stays. A file that is only a reference list keeps its passages.
+
+Changing this setting does not re-split files that are already indexed, as with `chunk_size` and `overlap`: it applies to files indexed or changed from then on. To apply it to the whole index, turn it on before the first `update-db`, or run `zotero-mcp update-db --force-rebuild`, which embeds everything again and is billed by a paid embedding API.
 
 ### What the index holds
 

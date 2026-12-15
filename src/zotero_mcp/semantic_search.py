@@ -62,6 +62,7 @@ from .extract import (
 )
 from .identifiers import metadata_match_keys
 from .local_db import PERSONAL_LIBRARY_GROUP_ID, LocalZoteroReader
+from .reference_lists import find_reference_spans, split_into_passages_excluding
 from .semantic_filters import (
     OWNER_FIELDS,
     combine,
@@ -1720,6 +1721,8 @@ class ZoteroSemanticSearch:
             "chunk_size": 1500,
             "overlap": 200,
             "max_chunks_per_item": 20,
+            # Leave reference lists out of the passages (see reference_lists.py).
+            "strip_reference_lists": False,
         }
         if self.config_path and os.path.exists(self.config_path):
             try:
@@ -5278,13 +5281,29 @@ class ZoteroSemanticSearch:
         if not chunking:
             return records
 
-        passages = split_into_passages(
-            text,
+        chunk_args = (
             self._effective_chunk_size(),
             int(self._chunking_config.get("overlap", 200)),
             int(self._chunking_config.get("max_chunks_per_item", 20)),
         )
+        passages: list[tuple[str, int, int]] = []
+        spans: list[tuple[int, int]] = []
+        if self._chunking_config.get("strip_reference_lists"):
+            # Offsets stay offsets into the whole text, so page and section hold.
+            spans = find_reference_spans(text)
+            if spans:
+                passages = split_into_passages_excluding(text, spans, *chunk_args)
+        if not passages:
+            # Setting off, no list found, or nothing left but the list: an
+            # attachment record without passages would read as a passage gap.
+            passages = split_into_passages(text, *chunk_args)
+            spans = []
         section_marks = _section_offsets(text) if passages else []
+        if spans and section_marks:
+            # A removed list ends its "References" section: text after it under a
+            # heading the parser does not know is not part of the list.
+            ends = [(b, None) for _, b in spans if _section_at(section_marks, b - 1) == "References"]
+            section_marks = sorted(section_marks + ends, key=lambda mark: mark[0])
         for ci, (chunk_text, c0, c1) in enumerate(passages):
             cmeta: dict[str, Any] = {"item_key": key}
             if group_id is not None:
@@ -9198,6 +9217,7 @@ class ZoteroSemanticSearch:
             },
             "chunking": {
                 "enabled": self._chunking_enabled,
+                "strip_reference_lists": bool(self._chunking_config.get("strip_reference_lists", False)),
                 "max_tokens": getattr(self.chroma_client, "embedding_max_tokens", None),
             },
             "should_update": self.should_update_database(),

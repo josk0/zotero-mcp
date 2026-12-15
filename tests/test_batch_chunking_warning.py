@@ -154,7 +154,7 @@ def test_db_status_reports_chunking_enabled_on_either_path(monkeypatch, tmp_path
 
         status = search.get_database_status()
 
-        assert status["chunking"] == {"enabled": True, "max_tokens": 8000}
+        assert status["chunking"] == {"enabled": True, "strip_reference_lists": False, "max_tokens": 8000}
         assert _format_chunking_status(status) == "enabled"
 
 
@@ -163,7 +163,7 @@ def test_db_status_reports_chunking_disabled(monkeypatch, tmp_path):
 
     status = search.get_database_status()
 
-    assert status["chunking"] == {"enabled": False, "max_tokens": 8000}
+    assert status["chunking"] == {"enabled": False, "strip_reference_lists": False, "max_tokens": 8000}
     assert _format_chunking_status(status) == "disabled (item-level indexing)"
 
 

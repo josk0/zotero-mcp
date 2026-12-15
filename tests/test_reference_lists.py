@@ -1,0 +1,390 @@
+"""Reference lists left out of the passage index (``chunking.strip_reference_lists``).
+
+All text here is synthetic.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+import pytest
+
+from zotero_mcp.reference_lists import find_reference_spans, split_into_passages_excluding
+from zotero_mcp.semantic_search import split_into_passages
+
+SURNAMES = [
+    "Abbott",
+    "Barker",
+    "Carver",
+    "Dalton",
+    "Ellison",
+    "Fenwick",
+    "Garland",
+    "Hollis",
+    "Ingram",
+    "Jarvis",
+    "Keller",
+    "Lowry",
+    "Marsh",
+    "Norris",
+    "Osborne",
+    "Pryor",
+]
+BODY_SENTENCES = [
+    "The argument of this section turns on a distinction that is easy to state and hard to apply.",
+    "Consider a committee that must decide whether to fund a project under uncertainty.",
+    "Nothing in what follows depends on the members agreeing about what matters most.",
+    "What the committee owes to those affected is not settled by counting their preferences.",
+    "One might object that this places too much weight on the procedure and too little on outcomes.",
+    "The reply is that procedures shape which outcomes count as acceptable in the first place.",
+    "We can see this most clearly when the stakes are high and the evidence is thin.",
+    "Such cases are common in public administration, where decisions are rarely reversible.",
+]
+
+
+def body(n_chars: int, seed: int = 0) -> str:
+    """Prose without years or citation cues, in paragraphs."""
+    out, i = [], seed
+    while sum(len(s) + 1 for s in out) < n_chars:
+        out.append(BODY_SENTENCES[i % len(BODY_SENTENCES)])
+        i += 1
+        if i % 4 == 0:
+            out[-1] += "\n\n"
+    return " ".join(out).replace("\n\n ", "\n\n").strip()
+
+
+def author_year_entry(i: int) -> str:
+    a, b = SURNAMES[i % len(SURNAMES)], SURNAMES[(i * 7 + 3) % len(SURNAMES)]
+    year = 1960 + (i * 3) % 60
+    return (
+        f"{a}, J. K., and {b}, M. ({year}). A study of decision making under constraint, "
+        f"part {i}. Journal of Applied Inquiry, {10 + i}, {100 + i}–{120 + i}."
+    )
+
+
+def bibliography(n: int, heading: str | None = "References", start: int = 0) -> str:
+    lines = [f"\n\n{heading}\n\n"] if heading else ["\n\n"]
+    lines.append("\n".join(author_year_entry(start + i) for i in range(n)))
+    return "".join(lines)
+
+
+def numbered_bibliography(n: int, style: str) -> str:
+    out = []
+    for i in range(1, n + 1):
+        a = SURNAMES[i % len(SURNAMES)]
+        mark = {"dot": f"{i}.", "paren": f"{i})", "bracket": f"[{i}]"}[style]
+        out.append(
+            f"{mark} {a}, A. B., Carver, C. D. Effects of feedback on learning. "
+            f"Science {300 + i}, {1000 + i}–{1010 + i} ({1990 + i % 30})."
+        )
+    return "\n\n" + "\n".join(out)
+
+
+def endnotes(n: int, heading: bool = True) -> str:
+    """Notes of the usual mix: full citations, Ibid., short forms, discursive notes."""
+    out = ["\n\nNotes\n\n"] if heading else ["\n\n"]
+    for i in range(1, n + 1):
+        a = SURNAMES[i % len(SURNAMES)]
+        kind = i % 4
+        if kind == 0:
+            note = (
+                f"{i}. See {a}, The Limits of Procedure (Oxford: Oxford University Press, "
+                f"{1980 + i}), pp. {10 + i}–{20 + i}."
+            )
+        elif kind == 1:
+            note = f"{i}. Ibid., p. {40 + i}."
+        elif kind == 2:
+            note = f"{i}. {a} ({1980 + i}), {50 + i}."
+        else:
+            note = (
+                f"{i}. I do not claim that every committee works this way; the point is only "
+                f"that some do, and that their members cannot tell from the inside which kind "
+                f"of committee they sit on. Compare {a}, Committees (London: Verso, {1975 + i}), "
+                f"pp. {5 + i}–{9 + i}."
+            )
+        out.append(note)
+    return out[0] + "\n".join(out[1:])
+
+
+def removed(text: str) -> str:
+    return "".join(text[a:b] for a, b in find_reference_spans(text))
+
+
+def kept(text: str) -> str:
+    spans = find_reference_spans(text)
+    pieces, at = [], 0
+    for a, b in spans:
+        pieces.append(text[at:a])
+        at = b
+    pieces.append(text[at:])
+    return "".join(pieces)
+
+
+class TestFindReferenceSpans:
+    def test_short_text_gives_nothing(self):
+        assert find_reference_spans(bibliography(5)) == []
+        assert find_reference_spans("") == []
+
+    def test_body_alone_gives_nothing(self):
+        assert find_reference_spans(body(20000)) == []
+
+    def test_bibliography_after_heading_is_removed_from_the_heading(self):
+        text = body(9000) + bibliography(40)
+        spans = find_reference_spans(text)
+        assert len(spans) == 1
+        a, b = spans[0]
+        assert text[a:].lstrip().startswith("References")
+        assert b == len(text)
+        assert body(9000) in kept(text)
+
+    def test_bibliography_without_heading_is_removed_near_its_start(self):
+        b0 = body(9000)
+        text = b0 + bibliography(40, heading=None)
+        ((a, b),) = find_reference_spans(text)
+        list_start = len(b0) + 2
+        assert abs(a - list_start) <= 300
+        assert b == len(text)
+
+    @pytest.mark.parametrize("style", ["dot", "paren", "bracket"])
+    def test_numbered_bibliography_is_removed_whatever_the_numbering(self, style):
+        # Numbering alone is no sign of notes: bibliographies are numbered too.
+        text = body(9000) + numbered_bibliography(40, style)
+        rm = removed(text)
+        assert "Effects of feedback" in rm
+        assert "Effects of feedback" not in kept(text)
+
+    def test_endnotes_with_heading_are_kept(self):
+        text = body(9000) + endnotes(60)
+        assert "Ibid." in kept(text)
+        assert "I do not claim" in kept(text)
+        assert "Limits of Procedure" not in removed(text)
+
+    def test_endnotes_without_heading_are_kept_by_their_content(self):
+        text = body(9000) + endnotes(60, heading=False)
+        assert "I do not claim" in kept(text)
+        assert "Ibid." not in removed(text)
+
+    def test_notes_then_bibliography_keeps_notes_and_removes_list(self):
+        text = body(9000) + endnotes(60) + bibliography(40, heading="Bibliography")
+        assert "I do not claim" in kept(text)
+        assert "decision making under constraint" in removed(text)
+        assert "decision making under constraint" not in kept(text)
+
+    def test_two_chapters_with_their_own_lists(self):
+        ch1, ch2 = body(9000, 1), body(9000, 5)
+        text = ch1 + bibliography(30) + "\n\nChapter 2\n\n" + ch2 + bibliography(30, start=50)
+        spans = find_reference_spans(text)
+        assert len(spans) == 2
+        k = kept(text)
+        assert ch1 in k
+        assert ch2 in k
+
+    def test_one_dense_footnote_paragraph_is_kept(self):
+        note = " ".join(author_year_entry(i) for i in range(5))  # well under 2,000 characters
+        text = body(6000) + "\n\n" + note + "\n\n" + body(6000, 3)
+        assert find_reference_spans(text) == []
+
+    def test_spans_are_sorted_and_disjoint(self):
+        text = body(9000) + bibliography(30) + body(9000, 2) + bibliography(30, start=40)
+        spans = find_reference_spans(text)
+        assert spans == sorted(spans)
+        assert all(b1 <= a2 for (_, b1), (a2, _) in zip(spans, spans[1:]))
+        assert all(0 <= a < b <= len(text) for a, b in spans)
+
+    def test_german_heading(self):
+        text = body(9000) + bibliography(40, heading="Literaturverzeichnis")
+        ((a, _),) = find_reference_spans(text)
+        assert text[a:].lstrip().startswith("Literaturverzeichnis")
+
+
+class TestSplitExcluding:
+    def test_no_spans_equals_plain_split(self):
+        text = "  \n" + body(12000)
+        assert split_into_passages_excluding(text, [], 1500, 200, 100) == [
+            (t, a + 3, b + 3) for t, a, b in split_into_passages(text, 1500, 200, 100)
+        ]
+
+    def test_offsets_point_into_the_whole_text(self):
+        text = body(9000) + bibliography(40) + "\n\nAppendix\n\n" + body(5000, 2)
+        spans = find_reference_spans(text)
+        passages = split_into_passages_excluding(text, spans, 1500, 200, 100)
+        assert passages
+        for t, a, b in passages:
+            assert t == text[a:b].strip()
+            assert all(b <= s or a >= e for s, e in spans)
+        assert any("Appendix" in t for t, _, _ in passages)
+
+    def test_max_chunks_counts_all_regions(self):
+        text = body(9000) + bibliography(40) + body(9000, 2)
+        spans = find_reference_spans(text)
+        assert len(split_into_passages_excluding(text, spans, 1500, 200, 3)) == 3
+
+    def test_blank_region_gives_no_passage(self):
+        text = body(3000) + "   \n\n  " + body(3000)
+        spans = [(3000, 3000 + 7)]
+        for t, _, _ in split_into_passages_excluding(text, spans, 1500, 200, 100):
+            assert t.strip()
+
+
+def test_page_after_a_removed_list_is_right():
+    from zotero_mcp.semantic_search import _page_for_offset
+
+    text = body(4000) + "\f" + body(2000, 1) + bibliography(40) + "\f" + "Chapter 2\n\n" + body(4000, 2)
+    spans = find_reference_spans(text)
+    passages = split_into_passages_excluding(text, spans, 1500, 200, 100)
+    last = passages[-1]
+    assert _page_for_offset(text, last[1]) == 3
+    assert re.search(r"Chapter 2|committee|argument", last[0])
+
+
+# ---------------------------------------------------------------------------
+# Wiring: _build_item_records with chunking.strip_reference_lists
+# ---------------------------------------------------------------------------
+
+
+class _FakeChroma:
+    embedding_max_tokens = 8000
+    embedding_model = "default"
+    embedding_config: dict = {}
+    persist_directory = "/nonexistent"
+
+    def truncate_text(self, text, max_tokens=None):
+        return text
+
+    def get_existing_ids(self, ids):
+        return set()
+
+
+def _search(monkeypatch, strip: bool | None):
+    pytest.importorskip("chromadb")
+    from zotero_mcp import semantic_search
+
+    monkeypatch.setattr(semantic_search, "get_zotero_client", lambda: object())
+    search = semantic_search.ZoteroSemanticSearch(chroma_client=_FakeChroma())
+    cfg = {"enabled": True, "chunk_size": 1500, "overlap": 200, "max_chunks_per_item": 400}
+    if strip is not None:
+        cfg["strip_reference_lists"] = strip
+    search._chunking_config = cfg
+    search._run_group_id = 0
+    return search, semantic_search
+
+
+def _records(search, semantic_search, text):
+    unit = semantic_search._attachment_unit("ATT00001", text, file_stamp="1:1", group_id=0)
+    return search._build_item_records(unit, chunking=True)
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="chromadb is incompatible with Python 3.14+")
+class TestBuildItemRecords:
+    TEXT = body(9000) + bibliography(40) + "\n\nAppendix\n\n" + body(4000, 2)
+
+    def test_off_by_default_and_unchanged(self, monkeypatch):
+        default, ss = _search(monkeypatch, None)
+        off, _ = _search(monkeypatch, False)
+        recs = _records(default, ss, self.TEXT)
+        assert recs == _records(off, ss, self.TEXT)
+        plain = split_into_passages(self.TEXT, 1500, 200, 400)
+        assert [r["document"] for r in recs[1:]] == [t for t, _, _ in plain]
+
+    def test_on_leaves_the_list_out_of_passages_only(self, monkeypatch):
+        on, ss = _search(monkeypatch, True)
+        off, _ = _search(monkeypatch, False)
+        recs_on, recs_off = _records(on, ss, self.TEXT), _records(off, ss, self.TEXT)
+        assert recs_on[0] == recs_off[0]  # the attachment record keeps the whole text
+        passages = recs_on[1:]
+        assert passages and len(passages) < len(recs_off) - 1
+        assert not any("decision making under constraint" in r["document"] for r in passages)
+        assert any("Appendix" in r["document"] for r in passages)
+        n = len(passages)
+        assert [r["metadata"]["chunk_index"] for r in passages] == list(range(n))
+        assert {r["metadata"]["n_chunks"] for r in passages} == {n}
+        assert [r["id"] for r in passages] == [f"ATT00001#{i}" for i in range(n)]
+        for r in passages:
+            m = r["metadata"]
+            assert r["document"] == self.TEXT[m["char_start"] : m["char_end"]].strip()
+
+    def test_a_file_that_is_only_a_list_still_gets_passages(self, monkeypatch):
+        on, ss = _search(monkeypatch, True)
+        text = bibliography(80, heading="Bibliography").lstrip()
+        assert find_reference_spans(text)  # the whole file is a list
+        passages = _records(on, ss, text)[1:]
+        assert passages
+        assert passages == _records(_search(monkeypatch, False)[0], ss, text)[1:]
+
+
+def test_status_line_names_the_setting():
+    from zotero_mcp.semantic_summary import format_chunking_status
+
+    assert format_chunking_status({"chunking": {"enabled": True}}) == "enabled"
+    on = {"chunking": {"enabled": True, "strip_reference_lists": True}}
+    assert format_chunking_status(on) == "enabled, reference lists left out"
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="chromadb is incompatible with Python 3.14+")
+def test_text_after_a_removed_list_is_not_labelled_references(monkeypatch):
+    on, ss = _search(monkeypatch, True)
+    text = body(9000) + bibliography(40) + "\n\nII. A New Topic\n\n" + body(4000, 2)
+    passages = _records(on, ss, text)[1:]
+    after = [r for r in passages if r["metadata"]["char_start"] > find_reference_spans(text)[-1][0]]
+    assert after
+    assert all(r["metadata"]["section"] != "References" for r in after)
+
+
+class TestReviewCases:
+    def test_short_dense_footnote_between_yearless_body_is_kept(self):
+        # A citation-dense note of ~1,250 characters; the window vote reaches past it,
+        # into body text, unless the edges are trimmed.
+        note = " ".join(author_year_entry(i) for i in range(8))[:1250]
+        text = body(6000) + "\n" + note + "\n" + body(6000, 3)
+        assert find_reference_spans(text) == []
+
+    def test_heading_after_a_page_break(self):
+        text = body(9000) + "\fReferences\n" + bibliography(40, heading=None).lstrip()
+        ((a, _),) = find_reference_spans(text)
+        assert text[a:].startswith("References")
+
+    def test_numbered_bibliography_with_undated_entries_is_removed(self):
+        lines = []
+        for i in range(1, 41):
+            date = "n.d." if i % 6 == 0 else ("forthcoming" if i % 7 == 0 else f"({1990 + i % 30})")
+            lines.append(
+                f"{i}. {SURNAMES[i % 16]}, A. B. Effects of feedback on learning. "
+                f"Journal of Learning {300 + i}, {1000 + i}–{1010 + i} {date}."
+            )
+        text = body(9000) + "\n\n" + "\n".join(lines)
+        assert "Effects of feedback" in removed(text)
+
+    def test_notes_fixture_reaches_the_candidate_stage(self):
+        # Keep-tests mean something only if the notes were dense enough to be candidates.
+        from zotero_mcp.reference_lists import _candidate_stretches
+
+        for text in (body(9000) + endnotes(60), body(9000) + endnotes(60, heading=False)):
+            assert _candidate_stretches(text)
+            assert "I do not claim" in kept(text)
+
+    def test_notes_and_references_is_decided_by_content(self):
+        notes = endnotes(60).replace("Notes", "Notes and References", 1)
+        assert "I do not claim" in kept(body(9000) + notes)
+        refs = bibliography(40, heading="Notes and References")
+        assert "decision making under constraint" in removed(body(9000) + refs)
+
+
+def test_dated_discursive_notes_are_kept():
+    # Scholarly notes where nearly every note cites a dated work: the year test alone
+    # would call them a list; how the notes open shows they are notes.
+    notes = []
+    for i in range(1, 50):
+        a = SURNAMES[i % 16]
+        opening = ["See", "On this point, see", "For a different view, see", "I follow"][i % 4]
+        notes.append(
+            f"{i}. {opening} {a}, The Limits of Procedure (Oxford: Oxford University "
+            f"Press, {1970 + i % 40}), pp. {10 + i}–{20 + i}, who argues that committees "
+            f"rarely know their own rules."
+        )
+    text = body(9000) + "\n\n" + "\n".join(notes)
+    from zotero_mcp.reference_lists import _candidate_stretches
+
+    assert _candidate_stretches(text)
+    assert "who argues" in kept(text)
+    assert "who argues" not in removed(text)
