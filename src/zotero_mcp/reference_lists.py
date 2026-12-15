@@ -41,13 +41,15 @@ _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
 _CUE = re.compile(
     r"\b[Pp]p?\.\s*\d|\b[Dd][Oo][Ii]\b|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
     r"|(?<![.,])\d+\s*[–-]\s*\d+\.(?!\d)|\([Ee]ds?\.\)|\bJournal of\b"
-    r"|\b\d+\s?\(\d+\):\s?\d+|\barXiv\b|\bIn Proc(?:eedings|\.)",
+    r"|\b\d+\s?\(\d+\):\s?\d+\s*[–-]\s*\d+|\b[A-Z][\w.&-]*\s\d+\s?\(\d+\):\s?\d+|\barXiv\b|\bIn Proc(?:eedings|\.)",
 )
 # A line that ends with a year, as entries without page numbers do ("..., 31, 2018.").
 _YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?$", re.M)
 # An entry that ends with its year, as computer-science entries do ("Authors. Title. Venue,
-# 2018."): counted as a cue only on a line that also holds two sentence breaks, so a
-# timeline ("Founded in Paris, 1990.") does not count.
+# 2018."): counted as a cue only on a line that also holds two sentence breaks, the first
+# after a list of names, so a timeline ("Founded in Paris, 1990.") does not count.
+# The authors' sentence of such an entry: "A, B, and C." or a single name ("[1] Eugene A. Asarin").
+_AUTHORS = re.compile(r",| and |^[\s\[\]\d.*_]*[A-Z][\w'’.-]*(?:\s[A-Z][\w'’.-]*)*\s*$")
 _YEAR_LAST = re.compile(r", (?:1[89]|20)\d\d[a-z]?\.[ \t]*\r?$", re.M)
 # An author initial; place and era abbreviations (U.S., E.U., D.C., B.C.) are not initials.
 _INITIAL = re.compile(
@@ -115,8 +117,10 @@ class _Counts:
         self.years = _block_counts(_YEAR, text, self.n_blocks)
         self.cues = _block_counts(_CUE, text, self.n_blocks)
         for m in _YEAR_LAST.finditer(text):
-            ls = text.rfind("\n", max(0, m.start() - _LONG_LINE), m.start()) + 1
-            if text.count(". ", ls, m.start()) >= 2:
+            floor = max(0, m.start() - _LONG_LINE)
+            ls = text.rfind("\n", floor, m.start()) + 1 or floor
+            first = text.find(". ", ls, m.start())
+            if first != -1 and text.count(". ", first + 2, m.start()) >= 1 and _AUTHORS.search(text[ls:first]):
                 self.cues[min(m.start() // STEP, self.n_blocks - 1)] += 1
         self.initials = _block_counts(_INITIAL, text, self.n_blocks)
 
@@ -218,12 +222,20 @@ _LONG_LINE = 400
 
 _RUN_GAP = 300  # most chars between two signs inside run-together entries
 _LINE_BREAK = re.compile(r"[\n\f]")
+_ENTRY_START = re.compile(
+    r"[ \t*_]*(?:\[?\d{1,3}[\].)]|\d{1,3}\s+[A-Z][\w'’-]+\s[A-Z]{1,3}\b|[A-Z][\w'’-]+,\s|[A-Z][\w'’.-]+(?: [A-Z][\w'’.-]+){1,3},|[—–-]{2,}|_{3,}|—)"
+)
+_SENTENCE_LINE = re.compile(r"[ \t]*[A-Z][^\n]*[.!?][\"”’)]?[ \t]*\r?\n?$")
+# A year as an entry carries it: "(2001)" or "..., 2018." (not "in 2020.").
+_ENTRY_YEAR = re.compile(r"\(\s?(?:1[89]|20)\d\d[a-z]?\s?\)|, (?:1[89]|20)\d\d[a-z]?\.")
 
 
 def _line_end(text: str, pos: int) -> int:
-    """End of the line at ``pos``: after its newline or page break, or the text's end."""
-    m = _LINE_BREAK.search(text, pos)
-    return len(text) if m is None else m.end()
+    """End of the line at ``pos``: after its newline or page break, or the text's end.
+
+    Past :data:`_LONG_LINE` characters the line counts as long and the search stops."""
+    m = _LINE_BREAK.search(text, pos, pos + _LONG_LINE + 1)
+    return m.end() if m else min(len(text), pos + _LONG_LINE + 1)
 
 
 def _entry_line(text: str, ls: int, le: int, a: int) -> bool:
@@ -268,6 +280,8 @@ def _snap_end(text: str, a: int, b: int) -> int:
         if _entry_line(text, pos, nle, a):
             hi, gap = nle, 0
         elif text[pos:nle].strip():
+            if _SENTENCE_LINE.match(text, pos, nle) and not _entry_starts(text, nle, a):
+                break  # a whole sentence without a sign is prose
             gap += 1
             if gap > 2:
                 break
@@ -282,7 +296,9 @@ def _snap_end(text: str, a: int, b: int) -> int:
             # Run-together entries: the end of the last sentence holding a sign. A cue may
             # have taken the full stop itself ("123-145."), so look from just before it.
             # Signs past the block edge still count while they come as close as entries do.
-            signs = sorted(m.end() for pat in (_CUE, _INITIAL, _YEAR) for m in pat.finditer(text, max(ls, lo), le))
+            signs = sorted(
+                m.end() for pat in (_CUE, _INITIAL, _ENTRY_YEAR) for m in pat.finditer(text, max(ls, lo), le)
+            )
             last = -1
             for at in signs:
                 if at > b and (last == -1 or at - last > _RUN_GAP or at > b + 2 * STEP):
@@ -292,7 +308,7 @@ def _snap_end(text: str, a: int, b: int) -> int:
                 stop = text.find(". ", last - 1, min(n, max(b, last) + STEP))
                 end = stop + 2 if stop != -1 else min(b, le)
             break
-        if _entry_line(text, ls, le, a):
+        if _entry_line(text, ls, le, a) and (_entry_starts(text, ls, a) or not _after_prose(text, lo, ls)):
             end = le
             break
         le = ls
@@ -304,12 +320,40 @@ def _snap_end(text: str, a: int, b: int) -> int:
     for m in _line_matches(_HEADING_LIKE, text, max(a, b - STEP), end):
         if _YEAR.search(m.group()):
             continue
-        ns = m.end() + (text[m.end()] == "\r") + 1 if m.end() < n else n
-        nxt = text.find("\n", ns)
-        if ns < n and _entry_line(text, ns, n if nxt == -1 else nxt + 1, a):
+        ns = _line_end(text, m.start())
+        while ns < n and text[ns] in "\r\n\f":  # blank lines after a running head
+            ns += 1
+        if ns < n and _entry_line(text, ns, _line_end(text, ns), a):
             continue
         return m.start()
     return end
+
+
+def _after_prose(text: str, lo: int, ls: int) -> bool:
+    """Whether the nearest non-blank line before ``ls`` (not before ``lo``) is a whole
+    sentence without a citation sign: a line that follows it and cites a page or a year
+    ("As J. K. Abbott showed (p. 5), ...") is prose after the list, not an entry."""
+    end = ls
+    while end > lo and text[end - 1] in "\r\n\f \t":
+        end -= 1
+    if end <= lo:
+        return False
+    start = text.rfind("\n", lo, end) + 1 or lo
+    line = text[max(start, lo) : end]
+    return bool(_SENTENCE_LINE.match(line)) and not (_CUE.search(line) or _INITIAL.search(line) or _YEAR.search(line))
+
+
+def _entry_starts(text: str, ls: int, a: int) -> bool:
+    """Whether a list entry starts on the line at ``ls``: it begins as entries do (a number,
+    "Surname, ", "First Last, ", a dash for the same author) and reads as an entry."""
+    while ls < len(text) and text[ls] in "\r\n\f":  # blank lines between entries
+        ls += 1
+    if ls >= len(text) or not _ENTRY_START.match(text, ls):
+        return False
+    # The entry may wrap before its first sign: look a little past its first line.
+    return _entry_line(text, ls, _line_end(text, ls), a) or bool(
+        _YEAR.search(text, ls, ls + 300) and (_CUE.search(text, ls, ls + 300) or _INITIAL.search(text, ls, ls + 300))
+    )
 
 
 def _chain_marks(marks: list[re.Match[str]]) -> list[re.Match[str]]:
@@ -390,6 +434,21 @@ def _stands_as_heading(text: str, pos: int) -> bool:
     return bool(first and first.group(1).isupper() and re.search(r"[.)\]][ \t]*\r?\n$", before))
 
 
+#: A stretch is running text, however many citations it holds, when at least this share of
+#: its words are ones that titles and author lists rarely use ("is", "that", "we", "not").
+PROSE_MIN = 0.06
+_PROSE_WORD = re.compile(
+    r"\b(?:is|are|was|were|that|this|not|we|it|which|but|they|would|can|could|has|have|there|because|if)\b"
+)
+_WORD = re.compile(r"\b\w+\b")
+
+
+def _reads_as_prose(text: str, a: int, b: int) -> bool:
+    """Whether ``text[a:b]`` is citation-dense body text rather than a list."""
+    words = len(_WORD.findall(text, a, b))
+    return words > 0 and len(_PROSE_WORD.findall(text, a, b)) >= PROSE_MIN * words
+
+
 def find_reference_spans(text: str) -> list[tuple[int, int]]:
     """The ``[start, end)`` ranges of ``text`` that are reference lists, sorted and disjoint.
 
@@ -410,7 +469,9 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
     stops = [
         pos
         for pos, label in _section_offsets(text)
-        if label not in (None, "References") and _stands_as_heading(text, pos)
+        if label not in (None, "References")
+        and _stands_as_heading(text, pos)
+        and not _entry_starts(text, _line_end(text, pos), max(0, pos - WINDOW))
     ]
     spans: list[tuple[int, int]] = []
     floor = 0
@@ -422,7 +483,14 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
         # last note ("Ibid.") may be what shows it is notes.
         for x, y in _segments(text, a, max(b, raw_b)):
             y_cut = min([y, b] + [p for p in stops if x < p < y])
-            if y_cut - x >= MIN_SPAN and not _is_notes(text, x, y):
+            # The size test is on the stretch before its end is refined, so a list just
+            # over MIN_SPAN is not lost to an end moved back by a line or two.
+            if (
+                y - x >= MIN_SPAN
+                and y_cut - x >= MIN_SPAN // 2
+                and not _reads_as_prose(text, x, y_cut)
+                and not _is_notes(text, x, y)
+            ):
                 if spans and spans[-1][1] == x:
                     spans[-1] = (spans[-1][0], y_cut)
                 else:

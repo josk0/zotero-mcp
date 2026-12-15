@@ -577,6 +577,9 @@ class TestRoundFour:
     def test_a_trailing_ibid_still_shows_notes(self):
         notes = "".join(f"{i}. Smith, J. A study (2001), 11–19.".ljust(99) + "\n" for i in range(1, 30))
         text = self.LEAD + notes + "30. Ibid.\n" + "plain " * 100
+        from zotero_mcp.reference_lists import _candidate_stretches, _Counts
+
+        assert _candidate_stretches(_Counts(text))  # dense enough to be tested at all
         assert find_reference_spans(text) == []
 
     def test_an_appendix_after_a_list_at_the_end_of_the_text_is_kept(self):
@@ -591,6 +594,7 @@ class TestRoundFour:
 
     def test_a_cue_in_prose_after_a_list_is_not_an_entry(self):
         text = self.LEAD + self.ROW * 60 + "Appendix\nThe committee met again (see pp. 5–6).\n" + "plain " * 100
+        assert find_reference_spans(text)
         assert "Appendix\nThe committee met again (see pp. 5–6)." in kept(text)
 
     def test_a_wrapped_entry_line_is_no_heading(self):
@@ -719,3 +723,80 @@ def test_a_formula_opening_in_a_few_notes_keeps_them(opening):
     notes[9] = f"10. {opening}"
     seg = "\n".join(notes)
     assert _is_notes(seg, 0, len(seg))
+
+
+class TestRoundFive:
+    """Kimi's fourth-round inputs, and shapes from the real-data check that followed."""
+
+    LEAD = "x" * 2999 + "\n"
+    ROW = "Smith, J. A study (2001), 11–19.".ljust(49) + "\n"
+
+    def test_prose_lines_after_a_list_are_kept_even_when_one_cites(self):
+        after = (
+            "The committee met again.\nIt considered the procedure.\nAs J. K. Abbott showed (p. 5), nothing changed.\n"
+        )
+        text = self.LEAD + self.ROW * 60 + after + "plain " * 100
+        assert find_reference_spans(text)
+        assert after in kept(text)
+
+    def test_a_dated_sentence_after_a_run_together_list_is_kept(self):
+        text = self.LEAD + (self.ROW[:-1] + " ") * 60 + "The body resumed in 2020. " + "plain " * 100
+        assert find_reference_spans(text)
+        assert "The body resumed in 2020." in kept(text)
+
+    def test_a_timeline_of_two_sentence_lines_is_not_a_list(self):
+        prose = "".join(
+            f"The committee reopened its survey. A second report followed. The third survey appeared in Paris, {1990 + i}.\n"
+            for i in range(40)
+        )
+        assert find_reference_spans(body(4000) + "\n\n" + prose + body(2000, 1)) == []
+
+    def test_volume_issue_numbers_in_prose_are_not_cues(self):
+        unit = (
+            "In 1998, 1999, 2000 and 2001 the committee tabulated 31(4):543 and 32(1):544; "
+            "in 2002 and 2003 it added 33(2):545 and 34(5):546.\n"
+        )
+        assert find_reference_spans(body(3000) + "\n\n" + unit * 30 + "\n\n" + body(3000, 1)) == []
+
+    def test_counting_long_lines_is_linear(self):
+        import time
+
+        from zotero_mcp.reference_lists import _Counts
+
+        row = "One. Two. " + "x" * 490 + ", 2018.\n"
+        t0 = time.perf_counter()
+        _Counts(row * 6000)
+        assert time.perf_counter() - t0 < 2
+
+    def test_a_section_word_inside_a_list_does_not_end_it(self):
+        text = self.LEAD + self.ROW * 45 + "Introduction\n" + self.ROW * 45
+        spans = find_reference_spans(text)
+        assert spans and spans[-1][1] >= len(text) - 60
+
+    def test_citation_dense_prose_is_kept(self):
+        para = (
+            "On Zimmerman's view (2002, pp. 560-561), Sally is equally blameworthy in each case, but she is "
+            "responsible for more events (Enoch and Marmor 2007, p. 12). It is not clear that this is right "
+            "(Smith 2001, p. 3; Jones 1999, pp. 4-5; Brown 2004, p. 77). We think it would fail (Green 1990, p. 8).\n"
+        )
+        assert find_reference_spans(body(3000) + "\n\n" + para * 12 + "\n" + body(3000, 1)) == []
+
+    def test_a_footnote_at_a_page_foot_inside_a_list_does_not_end_it(self):
+        note = "\n\n1 I could explain why this is so, but it would take a little longer than I have space for here.\n\f48 T. Author\n\n"
+        text = body(4000) + "\n\nReferences\n\n" + self.ROW * 50 + note + self.ROW * 50 + "\n\nEND OF FILE"
+        spans = find_reference_spans(text)
+        assert spans and spans[-1][1] >= text.index("\n\nEND OF FILE") - 60
+
+    def test_a_running_head_between_run_together_lines_does_not_end_a_list(self):
+        page = (self.ROW[:-1] + " ") * 25
+        text = body(4000) + "\n\nReferences\n\n" + page + "\n\f## the author's name\n\n" + page + "\n\nEND"
+        spans = find_reference_spans(text)
+        assert spans and spans[-1][1] >= text.index("\n\nEND") - 60
+
+    def test_springer_single_page_volume_issue_counts(self):
+        rows = [
+            f"{SURNAMES[i % 16]} AB, Other C (19{60 + i}) A study of things, part {i}. J Personal Soc Psychol {10 + i}({i % 9 + 1}):{300 + i}"
+            for i in range(1, 41)
+        ]
+        text = body(6000) + "\n\nReferences\n\n" + " ".join(rows) + "\n"
+        assert "part 30" in removed(text)
