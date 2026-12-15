@@ -249,7 +249,11 @@ _LONG_LINE = 400
 _RUN_GAP = 300  # most chars between two signs inside run-together entries
 _LINE_BREAK = re.compile(r"[\n\f]")
 # The end of a sentence in run-together text: a full stop before a space or a line's end.
-_SENTENCE_STOP = re.compile(r"\.(?:[ \t]|\r?\n|\f|\Z)")
+_SENTENCE_STOP = re.compile(r"\.(?:[ \t]|\r?\n|\f)")
+# How the wrapped tail of an entry starts on its own line: lower case, a digit, a bracket.
+_WRAPPED_TAIL = re.compile(r"[a-z\d(\[–-]")
+# A line that stops mid-entry: after a comma, "&", "in", "pp.", "doi:" and the like.
+_UNFINISHED = re.compile(r"(?:[,&:;(\[–-]|\b(?:and|in|of|eds?\.|pp\.))[ \t]*\r?$")
 _ENTRY_START = re.compile(
     r"[ \t*_]*(?:\[?\d{1,3}[\].)]|\d{1,3}\s+[A-Z][\w'’\u2010\u2011-]+\s[A-Z]{1,3}\b|[A-Z][\w'’\u2010\u2011-]+,\s|[A-Z][\w'’.\u2010\u2011-]+(?: [A-Z][\w'’.\u2010\u2011-]+){1,3},|[—–-]{2,}|_{3,}|—)"
 )
@@ -333,10 +337,27 @@ def _snap_end(text: str, a: int, b: int) -> int:
                     break
                 last = at
             if last != -1:
-                # The full stop may end the line: then the list ends there, not at a
-                # sentence of the next paragraph.
-                stop = _SENTENCE_STOP.search(text, last - 1)
-                end = stop.end() if stop and stop.start() < max(b, last) + STEP else min(b, le)
+                # The entry ends at the next full stop on its line. Past the line's end only
+                # its wrapped tail counts ("2000.", "(4), 329–361."), never the next paragraph.
+                limit = min(n, max(b, last) + STEP)
+                br = _LINE_BREAK.search(text, last - 1, limit)
+                stop = _SENTENCE_STOP.search(text, last - 1, br.end() if br else limit)
+                if stop:
+                    end = stop.end()
+                elif br:
+                    ns = br.end()
+                    while ns < limit and text[ns] in " \t\r\n\f":
+                        ns += 1
+                    end = br.end()
+                    if ns < limit and (_WRAPPED_TAIL.match(text, ns) or _UNFINISHED.search(text, last, br.start())):
+                        tail_end = _line_end(text, ns)
+                        if tail_end - ns <= _LONG_LINE:
+                            end = tail_end  # a short tail line goes whole: its first ". " may follow an initial
+                        else:
+                            stop = _SENTENCE_STOP.search(text, ns, limit)
+                            end = stop.end() if stop else end
+                else:
+                    end = min(b, le)
             break
         if _entry_line(text, ls, le, a) and (_entry_starts(text, ls, a) or not _after_prose(text, lo, ls)):
             end = le

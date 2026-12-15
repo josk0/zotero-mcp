@@ -1090,3 +1090,25 @@ class TestPortFindings:
         text += "\n\nAppendix\n\n" + body(2000, 1)
         assert len(find_reference_spans(text)) == 1
         assert "94 References" in removed(text)
+
+    def test_a_run_together_list_ending_without_a_full_stop_does_not_take_the_next_paragraph(self):
+        note = "**Publisher's Note** Springer Nature remains neutral with regard to jurisdictional claims.\n"
+        text = "Intro prose.\n\n" + (self.ROW * 40) + "Smith, J. (2003). A title. https://doi.org/10.1/x\n\n" + note
+        assert find_reference_spans(text)
+        assert note in kept(text)
+
+    @pytest.mark.parametrize(
+        "tail",
+        ["\n\n2000.\n", "\n(4), 329–361.\n", "\n\nJ. Moravcsik and P. Temko, eds, Totowa: Rowman, pp. 137–50.\n"],
+    )
+    def test_the_wrapped_tail_of_a_run_together_list_goes_with_it(self, tail):
+        text = (
+            "Intro prose.\n\n"
+            + (self.ROW * 40)
+            + "Smith, J. A title. Oxford University Press,"
+            + tail
+            + "\n\n"
+            + self.AFTER
+        )
+        assert tail.strip() in removed(text)
+        assert self.AFTER in kept(text)
