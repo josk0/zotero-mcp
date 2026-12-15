@@ -5296,9 +5296,11 @@ class ZoteroSemanticSearch:
         )
         passages: list[tuple[str, int, int]] = []
         spans: list[tuple[int, int]] = []
+        section_marks: list[tuple[int, str | None]] | None = None
         if _config_flag(self._chunking_config.get("strip_reference_lists")):
+            section_marks = _section_offsets(text)
             # Offsets stay offsets into the whole text, so page and section hold.
-            spans = find_reference_spans(text)
+            spans = find_reference_spans(text, section_marks)
             # Little text left beside the list (a page number, a title line, or a very
             # short text): the file is split whole.
             if spans and kept_chars(text, spans) >= REFERENCE_MIN_KEPT:
@@ -5308,7 +5310,8 @@ class ZoteroSemanticSearch:
             # attachment record without passages would read as a passage gap.
             passages = split_into_passages(text, *chunk_args)
             spans = []
-        section_marks = _section_offsets(text) if passages else []
+        if section_marks is None:
+            section_marks = _section_offsets(text) if passages else []
         if spans and section_marks:
             # A removed list ends its "References" section: text after it under a
             # heading the parser does not know is not part of the list.

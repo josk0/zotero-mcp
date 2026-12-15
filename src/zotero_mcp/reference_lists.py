@@ -515,26 +515,29 @@ def _reads_as_prose(text: str, a: int, b: int) -> bool:
     return words > 0 and sum(1 for _ in _PROSE_WORD.finditer(text, a, b)) >= PROSE_MIN * words
 
 
-def find_reference_spans(text: str) -> list[tuple[int, int]]:
+def find_reference_spans(text: str, section_marks: list[tuple[int, str | None]] | None = None) -> list[tuple[int, int]]:
     """The ``[start, end)`` ranges of ``text`` that are reference lists, sorted and disjoint.
 
     Endnote sections and stretches shorter than :data:`MIN_SPAN` are not included.
+    ``section_marks`` is ``semantic_search._section_offsets(text)``, when the caller has it.
     """
     if not text or len(text) < MIN_SPAN:
         return []
-    from .semantic_search import _section_offsets
-
     counts = _Counts(text)
     candidates = _candidate_stretches(counts)
     if not candidates:
         return []
+    if section_marks is None:
+        from .semantic_search import _section_offsets
+
+        section_marks = _section_offsets(text)
     # A recognised section heading other than "References" (Appendix, a new chapter) ends
     # a list.
     # The section parser also labels a lone word inside a list ("introduction" in an entry
     # split one word per line), so the heading must stand apart from the lines before it.
     stops = sorted(
         pos
-        for pos, label in _section_offsets(text)
+        for pos, label in section_marks
         if label not in (None, "References")
         and _stands_as_heading(text, pos)
         and (_after_break(text, pos) or not _entry_starts(text, _line_end(text, pos), max(0, pos - WINDOW)))

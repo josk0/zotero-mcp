@@ -304,6 +304,16 @@ class TestBuildItemRecords:
             m = r["metadata"]
             assert r["document"] == self.TEXT[m["char_start"] : m["char_end"]].strip()
 
+    def test_the_section_headings_are_parsed_once(self, monkeypatch):
+        on, ss = _search(monkeypatch, True)
+        calls = []
+        parse = ss._section_offsets
+        monkeypatch.setattr(ss, "_section_offsets", lambda text: calls.append(1) or parse(text))
+        with_patch = _records(on, ss, self.TEXT)
+        assert len(calls) == 1
+        monkeypatch.setattr(ss, "_section_offsets", parse)
+        assert with_patch == _records(on, ss, self.TEXT)
+
     def test_a_file_that_is_only_a_list_still_gets_passages(self, monkeypatch):
         on, ss = _search(monkeypatch, True)
         text = bibliography(80, heading="Bibliography").lstrip()
