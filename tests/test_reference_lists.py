@@ -961,3 +961,79 @@ class TestRoundSeven:
         from zotero_mcp.reference_lists import _entry_number_range
 
         assert _entry_number_range("10 A\n11 B\n12 C\n13 D\n14 E 15 F 16 G 17 H 18 I") == (10, 18)
+
+    def test_an_authors_sentence_of_only_separators_does_not_crash(self):
+        from zotero_mcp.reference_lists import _Counts
+
+        _Counts(", . x. y, 1990.\n")
+
+    def test_random_citation_fragments_never_crash_and_stay_fast(self):
+        import random
+        import time
+
+        from zotero_mcp.reference_lists import kept_chars
+
+        parts = [", ", ". ", "\f", "\n", "\r\n", " ", "1990", "2001.", "(2001)", "12", "3(4):5", "11–19.", "p. 5"]
+        parts += ["A.", "Ab", "É", "Smith", "von", "and", "[1]", "1.", "2)", "<sup>3</sup>", "Notes", "References"]
+        parts += ["Appendix", "#", "doi", "x"]
+        rnd = random.Random(2)
+        for _ in range(400):
+            text = "".join(rnd.choice(parts) for _ in range(rnd.choice([5, 50, 500, 3000])))
+            t0 = time.perf_counter()
+            kept_chars(text, find_reference_spans(text))
+            assert time.perf_counter() - t0 < 2
+
+
+class TestRealDataRegressions:
+    """Lists the fifth- to seventh-round fixes lost in a real library, now found again."""
+
+    def test_a_page_range_after_pp_counts_as_its_own_cue(self):
+        from zotero_mcp.reference_lists import _CUE
+
+        assert len(_CUE.findall("Free Press, 1967), pp. 297-354. O")) == 3
+
+    def test_a_page_range_glued_to_a_comma_is_a_cue(self):
+        from zotero_mcp.reference_lists import _CUE
+
+        assert _CUE.findall("Economica, 26 (1959),121-127. ") == ["121-127."]
+        assert _CUE.findall("between 0,31-0,53. ") == []
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            # numbered entries, one per line
+            (
+                "".join(
+                    f"{i}. Kennedy PR, Bakay RAE. A study, part {i}. Neurorep. 1990;{i}:1-9.\n" for i in range(1, 22)
+                ),
+                True,
+            ),
+            # unnumbered entries, one per line
+            (
+                "".join(f"Balls, M. A study of testing, part {i}. London: Academic Press, 1983.\n" for i in range(22)),
+                True,
+            ),
+            # numbered entries run together on one line
+            (
+                " ".join(
+                    f"[{i}] Sendhil Mullainathan. A study, part {i}. Retrieved from https://x.org/{i}"
+                    for i in range(20)
+                ),
+                True,
+            ),
+            # citing prose, as dense in years and pages as a list
+            (("Miller cites Smith (2001, p. 12) on tax law.".ljust(49) + "\n") * 30, False),
+        ],
+    )
+    def test_a_trimmed_short_stretch_needs_entries_as_dense_as_a_list(self, text, expected):
+        from zotero_mcp.reference_lists import _has_entries
+
+        assert _has_entries(text, 0, len(text)) is expected
+
+    def test_a_year_last_entry_longer_than_the_lookback_counts(self):
+        from zotero_mcp.reference_lists import _Counts
+
+        authors = ", ".join(f"Grace{chr(65 + i % 26)} Hopper{i}" for i in range(30))
+        line = f"{authors}, and Ada Lovelace. A study of computing. In Proceedings of Computing, 2021."
+        assert len(line) > 400
+        assert sum(_Counts(line + "\n").cues) >= 2

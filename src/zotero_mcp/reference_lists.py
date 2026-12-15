@@ -38,10 +38,11 @@ NOTES_MIN_FORMULA = 0.03
 NOTES_MIN_NOTE_OPENING = 0.2
 
 _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
-# A page range ends an entry ("123–145."); a decimal range ("0.31-0.53") is no cue.
+# A page range ends an entry ("123–145.", also glued to a comma: "(1959),121-127."); a
+# decimal range ("0.31-0.53", "0,31-0,53") is no cue.
 _CUE = re.compile(
-    r"\b[Pp]p?\.\s*\d|\b[Dd][Oo][Ii]\b|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
-    r"|(?<![.,\d])\d{1,6}\s*[–-]\s*\d{1,6}\.(?!\d)|\([Ee]ds?\.\)|\bJournal of\b"
+    r"\b[Pp]p?\.(?=\s*\d)|\b[Dd][Oo][Ii]\b|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
+    r"|(?<![.\d])(?<!\d,)\d{1,6}\s*[–-]\s*\d{1,6}\.(?!\d)|\([Ee]ds?\.\)|\bJournal of\b"
     r"|\b\d{1,4}\s?\(\d{1,4}\):\s?\d{1,6}\s*[–-]\s*\d"
     r"|(?<![\w.&-])[A-Z][\w.&-]{0,30}\s\d{1,4}\s?\(\d{1,4}\):\s?\d"
     r"|\barXiv\b|\bIn Proc(?:eedings|\.)",
@@ -62,8 +63,8 @@ def _is_author_list(text: str, a: int, b: int) -> bool:
     particles ("von", "and"), after an optional number or bracketed label."""
     a = _AUTHOR_LABEL.match(text, a, b).end()
     tokens = re.split(r"[ \t,]+", text[a:b].strip(" \t,"))
-    return 0 < len(tokens) <= 40 and all(
-        t in _AUTHOR_PARTICLES or (t[0].isupper() and _AUTHOR_TOKEN.fullmatch(t)) for t in tokens
+    return 0 < len(tokens) <= 100 and all(
+        t in _AUTHOR_PARTICLES or (t[:1].isupper() and _AUTHOR_TOKEN.fullmatch(t)) for t in tokens
     )
 
 
@@ -135,7 +136,10 @@ class _Counts:
         self.cues = _block_counts(_CUE, text, self.n_blocks)
         for m in _YEAR_LAST.finditer(text):
             floor = max(0, m.start() - _LONG_LINE)
-            ls = max(text.rfind("\n", floor, m.start()), text.rfind("\f", floor, m.start())) + 1 or floor
+            ls = max(text.rfind("\n", floor, m.start()), text.rfind("\f", floor, m.start())) + 1
+            if not ls:  # a long line: drop the name cut by the window
+                cut = re.compile(r"[ \t,]+").search(text, floor, m.start())
+                ls = cut.end() if cut and floor else floor
             first = text.find(". ", _AUTHOR_LABEL.match(text, ls, m.start()).end(), m.start())
             if first != -1 and text.count(". ", first + 2, m.start()) >= 1 and _is_author_list(text, ls, first):
                 self.cues[min(m.start() // STEP, self.n_blocks - 1)] += 1
@@ -416,6 +420,18 @@ def _numbered_entries(segment: str) -> list[str]:
     return entries
 
 
+def _has_entries(text: str, a: int, b: int) -> bool:
+    """Whether ``text[a:b]`` holds entries as densely as a list: an entry start ("Surname,
+    ", "First Last, ") at a line start, or an entry number, for every 400 characters."""
+    line_starts = sum(
+        1
+        for m in re.finditer(r"(?:^|(?<=[\n\f]))[ \t]*(?=\S)", text[a:b], re.M)
+        if _ENTRY_START.match(text, a + m.end())
+    )
+    marks = sum(1 for _ in _ENTRY_MARK.finditer(text, a, b))
+    return max(line_starts, marks) * 400 >= b - a
+
+
 def _entry_number_range(segment: str) -> tuple[int, int] | None:
     """First and last number of the segment's longest entry-number chain."""
     marks = list(_ENTRY_MARK.finditer(segment))
@@ -533,8 +549,9 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
             i = bisect.bisect_right(stops, x)
             y_cut = min(y, b, stops[i] if i < len(stops) else y)
             # The size test is on the stretch before its end is refined, so a list just
-            # over MIN_SPAN is not lost to an end moved back by a line or two (at most a
-            # block: more and the trimmed text, not the list, made the stretch long enough).
+            # over MIN_SPAN is not lost to an end moved back by a line or two. Trimmed by more
+            # than a block, it must show entries as densely as a list: else the trimmed
+            # text, not a list, made the stretch long enough.
             # A notes section can break into several dense stretches; one that starts
             # soon after a notes stretch and goes on with its numbering (its first entry
             # follows the last note, up to ten notes missed between), with no list heading
@@ -551,7 +568,12 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
             if notes and (carried or y - x >= MIN_SPAN):
                 notes_end = y
                 notes_last = (_entry_number_range(text[x:y]) or (0, notes_last))[1]
-            if y - x >= MIN_SPAN and y_cut - x >= MIN_SPAN - STEP and not notes and not _reads_as_prose(text, x, y_cut):
+            if (
+                y - x >= MIN_SPAN
+                and (y_cut - x >= MIN_SPAN - STEP or (y_cut - x >= MIN_SPAN // 2 and _has_entries(text, x, y_cut)))
+                and not notes
+                and not _reads_as_prose(text, x, y_cut)
+            ):
                 if spans and spans[-1][1] == x:
                     spans[-1] = (spans[-1][0], y_cut)
                 else:
