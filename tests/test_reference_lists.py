@@ -815,7 +815,7 @@ class TestRoundSix:
     @pytest.mark.parametrize(
         "text", ["A." * 300_000, "9" * 600_000, "Ab.C" * 150_000, "Ab" * 150 + "– x. y. , 1990.\n"]
     )
-    def test_cues_are_counted_in_linear_time(self, text):
+    def test_cue_counting_stays_fast_on_pathological_runs(self, text):
         import time
 
         from zotero_mcp.reference_lists import _Counts
@@ -897,3 +897,67 @@ class TestRoundSix:
         bibliography = "\n".join(cite(i).replace("Cambridge: ", "") for i in range(2, 40))
         text = body(4000) + "\n\nNotes\n\n" + notes + gap + "\n" + bibliography + "\n\n" + body(2000, 1)
         assert "A study (Cambridge University Press, 1990), p. 30." in removed(text)
+
+
+class TestRoundSeven:
+    """OpenAI's seventh-round inputs."""
+
+    LEAD = "x" * 2999 + "\n"
+    ROW = "Smith, J. A study (2001), 11–19.".ljust(49) + "\n"
+
+    @staticmethod
+    def rows(lo, hi):
+        return "".join(f"[{i}] Smith, J. A study (2001), 11–19.".ljust(49) + "\n" for i in range(lo, hi + 1))
+
+    @staticmethod
+    def cues(line):
+        from zotero_mcp.reference_lists import _Counts
+
+        return sum(_Counts((line + "\n") * 40).cues)
+
+    def test_a_two_word_sentence_before_citing_prose_keeps_both(self):
+        text = self.LEAD + self.ROW * 60 + "Talks resumed.\nAs J. K. Abbott showed (p. 5), talks resumed in 2021.\n"
+        assert text[find_reference_spans(text)[-1][1] :] == (
+            "Talks resumed.\nAs J. K. Abbott showed (p. 5), talks resumed in 2021.\n"
+        )
+
+    def test_the_list_ends_at_a_page_break(self):
+        tail = "The committee met again.\nAs J. K. Abbott showed (p. 5), talks resumed in 2021.\n"
+        text = self.LEAD + (self.ROW * 60).rstrip("\n") + "\f" + tail
+        assert text[find_reference_spans(text)[-1][1] :] == tail
+
+    def test_prose_after_page_break_separated_entries_at_the_text_end_is_kept(self):
+        tail = "Committee members reopened talks immediately."
+        text = self.LEAD + "Smith, J. A study (2001), 11–19.\f" * 92 + tail
+        assert find_reference_spans(text)
+        assert text.endswith(tail) and tail in kept(text)
+
+    def test_a_short_notes_stretch_bridges_two_long_ones(self):
+        gap = "x" * 2000 + "\n"
+        text = self.LEAD + "Notes\n" + self.rows(1, 60) + gap + self.rows(61, 75) + gap + self.rows(76, 145)
+        assert find_reference_spans(text) == []
+
+    def test_a_mixed_heading_ends_the_notes_carry_over(self):
+        gap = "x" * 2000 + "\n"
+        text = self.LEAD + "Notes\n" + self.rows(1, 60) + gap + "References and Notes\n" + self.rows(61, 130)
+        assert "[100]" in removed(text)
+        assert "[30]" in kept(text)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "Émile Borel, Alice Martin. A study of computing. Computing Surveys, 1990.",
+            "1. Grace Hopper. A study of computing. Computing Surveys, 1990.",
+            "2) Grace Hopper. A study of computing. Computing Surveys, 1990.",
+        ],
+    )
+    def test_year_last_entries_with_accents_or_numbers(self, line):
+        assert self.cues(line) > 0
+
+    def test_a_number_glued_to_a_word_is_no_volume_cue(self):
+        assert self.cues("Record (2001) calibration model12(3):45–67; summary follows.") == 0
+
+    def test_the_note_range_follows_numbers_run_together_after_the_last_line(self):
+        from zotero_mcp.reference_lists import _entry_number_range
+
+        assert _entry_number_range("10 A\n11 B\n12 C\n13 D\n14 E 15 F 16 G 17 H 18 I") == (10, 18)

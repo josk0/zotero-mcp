@@ -42,19 +42,19 @@ _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
 _CUE = re.compile(
     r"\b[Pp]p?\.\s*\d|\b[Dd][Oo][Ii]\b|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
     r"|(?<![.,\d])\d{1,6}\s*[–-]\s*\d{1,6}\.(?!\d)|\([Ee]ds?\.\)|\bJournal of\b"
-    r"|(?<!\d)\d{1,4}\s?\(\d{1,4}\):\s?\d{1,6}\s*[–-]\s*\d"
+    r"|\b\d{1,4}\s?\(\d{1,4}\):\s?\d{1,6}\s*[–-]\s*\d"
     r"|(?<![\w.&-])[A-Z][\w.&-]{0,30}\s\d{1,4}\s?\(\d{1,4}\):\s?\d"
     r"|\barXiv\b|\bIn Proc(?:eedings|\.)",
 )
 # A line that ends with a year, as entries without page numbers do ("..., 31, 2018.").
-_YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?$", re.M)
+_YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?\f?$", re.M)
 # An entry that ends with its year, as computer-science entries do ("Authors. Title. Venue,
 # 2018."): counted as a cue only on a line that also holds two sentence breaks, the first
 # after a list of names, so a timeline ("Founded in Paris, 1990.") does not count.
 # The authors' sentence of such an entry: "A, B, and C." or a single name ("[1] Eugene A. Asarin").
 _AUTHOR_PARTICLES = frozenset("and & et al al. von van de der den du da di del la le dos bin".split())
-_AUTHOR_TOKEN = re.compile(r"[A-Z][\w'’.-]{0,30}")
-_AUTHOR_LABEL = re.compile(r"[\s\d.*_]*(?:\[[^\]\n]{0,60}\][\s.*_]*)?")
+_AUTHOR_TOKEN = re.compile(r"[^\W\d_][\w'’.-]{0,30}")
+_AUTHOR_LABEL = re.compile(r"[\s*_]*(?:\[[^\]\n]{0,60}\]|\(?\d{1,3}[.)]?)?[\s.*_]*")
 
 
 def _is_author_list(text: str, a: int, b: int) -> bool:
@@ -62,7 +62,9 @@ def _is_author_list(text: str, a: int, b: int) -> bool:
     particles ("von", "and"), after an optional number or bracketed label."""
     a = _AUTHOR_LABEL.match(text, a, b).end()
     tokens = re.split(r"[ \t,]+", text[a:b].strip(" \t,"))
-    return 0 < len(tokens) <= 40 and all(t in _AUTHOR_PARTICLES or _AUTHOR_TOKEN.fullmatch(t) for t in tokens)
+    return 0 < len(tokens) <= 40 and all(
+        t in _AUTHOR_PARTICLES or (t[0].isupper() and _AUTHOR_TOKEN.fullmatch(t)) for t in tokens
+    )
 
 
 _YEAR_LAST = re.compile(r", (?:1[89]|20)\d\d[a-z]?\.[ \t]*(?=\r?\n|\f|\Z)")
@@ -134,7 +136,7 @@ class _Counts:
         for m in _YEAR_LAST.finditer(text):
             floor = max(0, m.start() - _LONG_LINE)
             ls = max(text.rfind("\n", floor, m.start()), text.rfind("\f", floor, m.start())) + 1 or floor
-            first = text.find(". ", ls, m.start())
+            first = text.find(". ", _AUTHOR_LABEL.match(text, ls, m.start()).end(), m.start())
             if first != -1 and text.count(". ", first + 2, m.start()) >= 1 and _is_author_list(text, ls, first):
                 self.cues[min(m.start() // STEP, self.n_blocks - 1)] += 1
         self.initials = _block_counts(_INITIAL, text, self.n_blocks)
@@ -285,8 +287,8 @@ def _snap_end(text: str, a: int, b: int) -> int:
     # after it that read as entries (the vote can stop an entry or two short).
     # An entry's continuation lines carry no sign ("of voting',"), so up to two lines
     # without one may come between entry lines.
-    eol = text.find("\n", b, min(n, b + STEP)) if b < n else -1
-    hi = n if b >= n else (eol + 1 if eol != -1 else b)
+    eol = _LINE_BREAK.search(text, b, min(n, b + STEP)) if b < n else None
+    hi = n if b >= n else (eol.end() if eol else b)
     pos, gap = hi, 0
     while pos < min(n, b + 2 * STEP):
         nle = _line_end(text, pos)
@@ -305,7 +307,7 @@ def _snap_end(text: str, a: int, b: int) -> int:
     end = None
     le = hi
     while le > lo:
-        ls = text.rfind("\n", lo, le - 1) + 1 if le - 1 > lo else lo
+        ls = max(text.rfind("\n", lo, le - 1), text.rfind("\f", lo, le - 1)) + 1 if le - 1 > lo else lo
         ls = max(ls, lo)
         if le - ls > _LONG_LINE:
             # Run-together entries: the end of the last sentence holding a sign. A cue may
@@ -359,13 +361,14 @@ def _after_prose(text: str, lo: int, ls: int) -> bool:
         return False
     # A title in title case ("Ada Lovelace. A Study of Committees.") is no prose.
     words = re.findall(r"[^\W\d_]+", line)
-    return len(words) >= 3 and sum(w[0].islower() for w in words) * 2 >= len(words)
+    return len(words) >= 2 and sum(w[0].islower() for w in words) * 2 >= len(words)
 
 
 def _entry_starts(text: str, ls: int, a: int) -> bool:
     """Whether a list entry starts on the line at ``ls``: it begins as entries do (a number,
     "Surname, ", "First Last, ", a dash for the same author) and reads as an entry."""
-    while ls < len(text) and text[ls] in "\r\n\f":  # blank lines between entries
+    stop = min(len(text), ls + 200)
+    while ls < stop and text[ls] in "\r\n\f":  # blank lines between entries
         ls += 1
     if ls >= len(text) or not _ENTRY_START.match(text, ls):
         return False
@@ -420,7 +423,15 @@ def _entry_number_range(segment: str) -> tuple[int, int] | None:
     best = _chain_marks(at_line_start) or _chain_marks(marks)
     if not best:
         return None
-    return int(best[0].group(1) or best[0].group(2)), int(best[-1].group(1) or best[-1].group(2))
+    first, last, at = int(best[0].group(1) or best[0].group(2)), int(best[-1].group(1) or best[-1].group(2)), best[-1]
+    for m in marks:  # entries run together after the last line-start mark
+        if (
+            m.start() > at.start()
+            and int(m.group(1) or m.group(2)) == last + 1
+            and m.start() - at.start() <= 2 * WINDOW
+        ):
+            last, at = last + 1, m
+    return first, last
 
 
 def _is_notes(text: str, a: int, b: int) -> bool:
@@ -528,13 +539,16 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
             # soon after a notes stretch and goes on with its numbering (its first entry
             # follows the last note, up to ten notes missed between), with no list heading
             # between, is notes too.
-            notes = (
+            carried = (
                 0 <= notes_end
                 and x - notes_end <= 2 * WINDOW
                 and notes_last < (_entry_number_range(text[x:y]) or (0, 0))[0] <= notes_last + 10
                 and not _headings(_LIST_HEADING, text, notes_end, x + STEP)
-            ) or _is_notes(text, x, y)
-            if notes and y - x >= MIN_SPAN:  # a short piece is too little to go on
+                and not _headings(_MIXED_HEADING, text, notes_end, x + STEP)
+            )
+            notes = carried or _is_notes(text, x, y)
+            # A short piece is too little to start a notes run on, but goes on with one.
+            if notes and (carried or y - x >= MIN_SPAN):
                 notes_end = y
                 notes_last = (_entry_number_range(text[x:y]) or (0, notes_last))[1]
             if y - x >= MIN_SPAN and y_cut - x >= MIN_SPAN - STEP and not notes and not _reads_as_prose(text, x, y_cut):
