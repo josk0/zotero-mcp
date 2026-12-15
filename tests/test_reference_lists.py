@@ -357,10 +357,10 @@ class TestReviewCases:
 
     def test_notes_fixture_reaches_the_candidate_stage(self):
         # Keep-tests mean something only if the notes were dense enough to be candidates.
-        from zotero_mcp.reference_lists import _candidate_stretches
+        from zotero_mcp.reference_lists import _candidate_stretches, _Counts
 
         for text in (body(9000) + endnotes(60), body(9000) + endnotes(60, heading=False)):
-            assert _candidate_stretches(text)
+            assert _candidate_stretches(_Counts(text))
             assert "I do not claim" in kept(text)
 
     def test_notes_and_references_is_decided_by_content(self):
@@ -383,9 +383,9 @@ def test_dated_discursive_notes_are_kept():
             f"rarely know their own rules."
         )
     text = body(9000) + "\n\n" + "\n".join(notes)
-    from zotero_mcp.reference_lists import _candidate_stretches
+    from zotero_mcp.reference_lists import _candidate_stretches, _Counts
 
-    assert _candidate_stretches(text)
+    assert _candidate_stretches(_Counts(text))
     assert "who argues" in kept(text)
     assert "who argues" not in removed(text)
 
@@ -421,3 +421,122 @@ class TestRoundTwo:
         assert passages
         assert all(t.strip() for t, _, _ in passages)
         assert all(not (a < spans[0][1] and b > spans[0][0]) for _, a, b in passages)
+
+
+def realistic_endnotes(n: int) -> str:
+    """Unheaded notes whose text holds numbers of its own: pages, volumes, days."""
+    out = []
+    for i in range(1, n + 1):
+        a, b = SURNAMES[i % len(SURNAMES)], SURNAMES[(i + 5) % len(SURNAMES)]
+        out.append(
+            [
+                f"{i}. See {a}, The Limits of Procedure ({1960 + i}), p. 42. Compare {b} ({1970 + i}).",
+                f"{i}. Ibid., p. 45. See also {a}, Journal of Inquiry 12 ({1980 + i}), pp. 10–20.",
+                f"{i}. On 14 May {1990 + i % 10}, {a} argued this fails, p. 18. See {b} (1999).",
+                f"{i}. I follow {a} (2001), Vol. 3 (2001), p. 5.",
+            ][i % 4]
+        )
+    return "\n\n" + "\n".join(out)
+
+
+class TestRoundThree:
+    def test_notes_with_stray_numbers_are_kept(self):
+        text = body(4000) + realistic_endnotes(40)
+        from zotero_mcp.reference_lists import _candidate_stretches, _Counts
+
+        assert _candidate_stretches(_Counts(text))  # dense enough to be tested at all
+        assert find_reference_spans(text) == []
+
+    def test_lower_case_note_openings_continue_the_numbering(self):
+        from zotero_mcp.reference_lists import _numbered_entries
+
+        seg = "1. Müller 1990, 4.\n2. vgl. ebd., S. 45.\n3. ebd.\n4. Émile 1991.\n5. cf. ibid.\n"
+        assert len(_numbered_entries(seg)) == 5
+
+    def test_short_notes_count(self):
+        from zotero_mcp.reference_lists import _is_notes
+
+        seg = "\n".join(
+            f"{i}. Id." if i % 3 == 0 else f"{i}. {SURNAMES[i % 16]}, A Study (London, {1980 + i}), 4."
+            for i in range(1, 31)
+        )
+        text = body(3000) + "\n\n" + seg
+        assert _is_notes(text, 3000, len(text))
+
+    def test_bibliography_with_consecutive_volumes_and_page_numbers_is_removed(self):
+        entries = []
+        for i in range(60):
+            a = SURNAMES[i % len(SURNAMES)]
+            entries.append(
+                f"{a}, J. K. A study, part {i}. Journal of Inquiry {12 + i} ({1960 + i % 60}), {100 + i}–{120 + i}."
+            )
+            if i % 15 == 14:
+                entries.append(f"\f{200 + i // 15}")
+        text = body(6000) + "\n\nReferences\n\n" + "\n".join(entries)
+        assert removed(text).count("A study, part") >= 55
+
+    @pytest.mark.parametrize("pad", range(0, 250, 25))
+    def test_text_after_a_list_is_kept_whatever_the_alignment(self, pad):
+        after = "\n\nAppendix\n\nIn 2020 the committee met again. " + body(4000, 3)
+        text = body(6000) + "x" * pad + bibliography(40) + after
+        spans = find_reference_spans(text)
+        assert spans
+        assert after.strip() in kept(text)
+        assert "decision making under constraint, part 39" not in kept(text)
+
+    def test_heading_search_does_not_stop_mid_line(self):
+        from zotero_mcp.reference_lists import _LIST_HEADING, _headings
+
+        t = "intro\nReferences to earlier work follow here.\n"
+        assert list(_LIST_HEADING.finditer(t, 0, t.index(" to")))  # endpos alone would match
+        assert _headings(_LIST_HEADING, t, 0, t.index(" to")) == []
+
+    def test_crlf_headings(self):
+        text = body(9000).replace("\n", "\r\n") + bibliography(40).replace("\n", "\r\n")
+        a, _ = find_reference_spans(text)[0]
+        assert text[a:].startswith("References")
+
+    def test_decimal_ranges_and_place_abbreviations_are_no_citations(self):
+        unit = (
+            "In 1998 and 2001, U.S. trade policy shifted as U.S. and U.K. negotiators debated "
+            "whether E.U. tariffs introduced in 1995 harmed U.S. exports to the E.U. and U.K. "
+            "markets before the 2004 enlargement, with effects of 0.31-0.53 and 12.5–14.2. "
+        )
+        assert find_reference_spans(body(3000) + "\n\n" + unit * 15 + "\n\n" + body(3000)) == []
+
+    def test_no_reach_back_across_body_to_an_earlier_heading(self):
+        later = bibliography(40, heading=None)
+        between = body(700, 1)
+        text = body(5000) + "\n\nReferences\n\n" + bibliography(3, heading=None) + "\n\n" + between + later
+        text += "\n\n" + body(2000, 2)
+        assert between.strip() in kept(text)
+        assert "part 39" not in kept(text)
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="chromadb is incompatible with Python 3.14+")
+def test_a_list_with_only_a_page_number_beside_it_keeps_its_passages(monkeypatch):
+    on, ss = _search(monkeypatch, True)
+    text = "1\n\nBibliography\n\n" + bibliography(40, heading=None).lstrip()
+    passages = _records(on, ss, text)[1:]
+    assert passages == _records(_search(monkeypatch, False)[0], ss, text)[1:]
+
+
+def test_full_citation_notes_with_one_ibid_are_kept():
+    notes = [
+        f"{i}. {SURNAMES[i % 16]} {SURNAMES[(i + 3) % 16]}, “A Study of Committees,” Journal of Inquiry "
+        f"{10 + i} ({1980 + i}): {100 + i}–{120 + i}."
+        for i in range(1, 30)
+    ]
+    notes[14] = "15. Ibid."
+    text = body(4000) + "\n\n" + "\n".join(notes)
+    assert find_reference_spans(text) == []
+
+
+def test_one_title_first_entry_does_not_make_a_long_list_notes():
+    entries = [
+        f"{i}. {SURNAMES[i % 16]}, A. B. A study, part {i}. Journal of Inquiry {12 + i}, {100 + i}–{120 + i} ({1960 + i})."
+        for i in range(1, 41)
+    ]
+    entries[20] = "21. This Is Not a Pipe. Journal of Inquiry 33, 1–9 (1990)."
+    text = body(4000) + "\n\n" + "\n".join(entries)
+    assert "part 40" in removed(text)

@@ -62,6 +62,7 @@ from .extract import (
 )
 from .identifiers import metadata_match_keys
 from .local_db import PERSONAL_LIBRARY_GROUP_ID, LocalZoteroReader
+from .reference_lists import MIN_KEPT as REFERENCE_MIN_KEPT
 from .reference_lists import find_reference_spans, split_into_passages_excluding
 from .semantic_filters import (
     OWNER_FIELDS,
@@ -5300,6 +5301,8 @@ class ZoteroSemanticSearch:
             spans = find_reference_spans(text)
             if spans:
                 passages = split_into_passages_excluding(text, spans, *chunk_args)
+                if sum(len(chunk) for chunk, _, _ in passages) < REFERENCE_MIN_KEPT:
+                    passages = []  # only a page number or a title line beside the list
         if not passages:
             # Setting off, no list found, or nothing left but the list: an
             # attachment record without passages would read as a passage gap.
@@ -5310,7 +5313,8 @@ class ZoteroSemanticSearch:
             # A removed list ends its "References" section: text after it under a
             # heading the parser does not know is not part of the list.
             ends = [(b, None) for _, b in spans if _section_at(section_marks, b - 1) == "References"]
-            section_marks = sorted(section_marks + ends, key=lambda mark: mark[0])
+            # Ends first: a heading recognised at the same offset takes over from it.
+            section_marks = sorted(ends + section_marks, key=lambda mark: mark[0])
         for ci, (chunk_text, c0, c1) in enumerate(passages):
             cmeta: dict[str, Any] = {"item_key": key}
             if group_id is not None:
