@@ -84,7 +84,7 @@ _HEAD_START = (
     r"|[#*_ \t]*(?:(?:" + _SECTION_NUMBER + r"\.|\d{1,2}(?:\.\d{1,2})+)[ \t]+[*_]*)?)"
 )
 # A heading line is not followed by a lower-case line: that is a wrapped entry ("51. Notes" /
-# "on method.").
+# "on method.", "Translation and" / "Notes" / "by A. Bloom").
 _HEAD_END = r"[*_ \t:.#]*\r?(?:$|(?=\f))(?!\r?\n[ \t]*(?-i:[a-z]))"
 _LIST_HEADING = re.compile(
     _HEAD_START + r"(?:references|bibliography|works cited|literature cited"
@@ -256,6 +256,9 @@ _SENTENCE_STOP = re.compile(r"\.(?:[ \t]|\r?\n|\f)")
 _WRAPPED_TAIL = re.compile(r"[a-z\d(\[–-]")
 # Prose, not a citation: a word that titles and author lists rarely use, or four lower-case
 # words in a row.
+_PROSE_WORD = re.compile(
+    r"\b(?:is|are|was|were|that|this|not|we|it|which|but|they|would|can|could|has|have|there|because|if)\b"
+)
 _PROSE_RUN = re.compile(
     r"\b(?:is|are|was|were|that|this|not|we|it|which|but|they|would|can|could|has|have|there|because|if)\b"
     r"|\b[a-z]+(?:[ \t]+[a-z]+){3}\b"
@@ -380,9 +383,10 @@ def _snap_end(text: str, a: int, b: int) -> int:
                         unfinished
                         or (_WRAPPED_TAIL.match(text, ns) and (next_line or not _PROSE_RUN.search(text, ns, tail_end)))
                     ):
-                        # The whole tail line, unless what follows its first full stop is prose.
-                        end = first if _PROSE_RUN.search(text, first, tail_end) else tail_end
-                elif limit == n:
+                        # The whole tail line, unless what follows its first full stop is prose (four
+                        # lower-case words alone are not: titles have them).
+                        end = first if _PROSE_WORD.search(text, first, tail_end) else tail_end
+                elif limit == n and not _PROSE_WORD.search(text, max(b, last), n):
                     end = n  # the line runs to the end of the text
                 else:
                     end = min(b, le)
@@ -619,7 +623,7 @@ def find_reference_spans(text: str, section_marks: list[tuple[int, str | None]] 
             # between, is notes too.
             carried = (
                 0 <= notes_end
-                and notes_last > 0
+                and (notes_last > 0 or (_entry_number_range(text[x:y]) or (0, 0))[0] > 1)
                 and x - notes_end <= 2 * WINDOW
                 and notes_last < (_entry_number_range(text[x:y]) or (0, 0))[0] <= notes_last + 10
                 and not _headings(_LIST_HEADING, text, notes_end, x + STEP)

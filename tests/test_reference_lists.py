@@ -1134,12 +1134,32 @@ class TestRoundEight:
 
     def test_a_wrapped_tail_ends_at_its_full_stop(self):
         text = (
-            self.RUN
-            + "Smith, J. A title. Oxford University Press,\n2000. Publisher's note: the publisher remains neutral.\n"
+            self.RUN + "Smith, J. A title. Oxford University Press,\n2000. The publisher is not responsible for it.\n"
         )
         kept = self.kept(text)
         assert "2000." not in kept
-        assert "Publisher's note: the publisher remains neutral." in kept
+        assert "The publisher is not responsible for it." in kept
+
+    def test_a_title_after_a_wrapped_year_goes_with_the_entry(self):
+        text = self.RUN + "Smith, J.,\n2000. A study of the effects of climate change\n\nFollowing prose.\n"
+        kept = self.kept(text)
+        assert "climate change" not in kept
+        assert "Following prose." in kept
+
+    def test_a_list_reaching_the_end_of_the_text_leaves_a_last_sentence(self):
+        entry = "Smith, J. (2001) A title. Journal of Things 3(2): 101-145 "
+        prefix = "x" * 2999 + "\n" + entry * 40
+        prefix += " " * (-len(prefix) % 250)
+        assert "The committee met" in self.kept(prefix + "The committee met and decided it was over.")
+
+    def test_notes_numbered_from_four_go_on_with_a_notes_section(self):
+        notes_1 = "Notes\n" + "".join(
+            f"{i}. " + "Smith, J. (2001) A study. University Press, pp. 1-2. " * 20 + "\n" for i in (1, 2, 3)
+        )
+        gap = "\n\n" + "Plain prose sentence without dates or citations. " * 50 + "\n\n"
+        notes_2 = "".join(f"{i}. Smith, J. (2001). A study. University Press, pp. 1-2.\n" for i in range(4, 60))
+        text = "x" * 3000 + "\n\n" + notes_1 + gap + notes_2
+        assert "59. Smith" in self.kept(text)
 
     def test_an_abbreviation_ending_the_line_is_no_full_stop(self):
         text = self.RUN + "Smith, J. (2003). A title. Oxford University Press, pp.\n321.\n\nThe committee met again.\n"
