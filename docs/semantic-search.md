@@ -257,6 +257,13 @@ Two consequences:
   Unlabelled passages are still searched; only a `section` filter excludes
   them.
 
+To keep reference lists out of the results, there are two ways. A filter
+`{"section": {"$ne": "References"}}` needs no re-indexing, but it only reaches
+lists under a heading the parser recognises. The
+[`strip_reference_lists`](configuration.md#leaving-reference-lists-out) setting
+leaves lists out of the passages altogether, with or without a heading, and
+saves their embedding cost; it applies to files indexed after it is turned on.
+
 ## Filters
 
 `zotero_semantic_search` and `zotero-cli search --mode semantic --filters` take a ChromaDB-style `where` dict. Two kinds of field can appear in it.
