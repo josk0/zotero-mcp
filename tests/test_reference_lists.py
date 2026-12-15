@@ -540,3 +540,19 @@ def test_one_title_first_entry_does_not_make_a_long_list_notes():
     entries[20] = "21. This Is Not a Pipe. Journal of Inquiry 33, 1–9 (1990)."
     text = body(4000) + "\n\n" + "\n".join(entries)
     assert "part 40" in removed(text)
+
+
+@pytest.mark.parametrize(
+    "first_line",
+    [
+        "As J. K. Abbott showed (p. 5), the committee met again.",
+        "The committee met again in 2020.",
+        "On this point see Abbott, Journal of Inquiry 12.",
+    ],
+)
+@pytest.mark.parametrize("pad", range(0, 250, 25))
+def test_a_heading_after_a_list_stops_it_even_before_a_citing_line(first_line, pad):
+    after = f"\n\nAppendix\n\n{first_line}\n" + body(3000, 3)
+    text = body(6000) + "x" * pad + bibliography(40) + after
+    assert find_reference_spans(text)
+    assert after.strip() in kept(text)

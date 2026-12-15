@@ -171,13 +171,21 @@ def _snap_start(text: str, a: int, c: _Counts, floor: int = 0) -> int:
     return nl + 1 if nl != -1 else a
 
 
+# A line that looks like the heading of what follows a list: short, after a blank line or a
+# page break, with no year and no closing full stop or comma ("Appendix", "## Chapter 2").
+_HEADING_LIKE = re.compile(
+    r"(?:(?<=\n\n)|(?<=\f)|(?<=\n\r\n))[ \t#*_]*[A-Z0-9][^\n]{0,78}(?<![.,;:])[ \t*_]*\r?$", re.M
+)
+
+
 def _snap_end(text: str, a: int, b: int) -> int:
     """Move a stretch's end to the end of the line of its last citation cue or initial,
-    or of its last line that ends with a year.
+    or of its last line that ends with a year; never past a heading near the end.
 
-    The vote and the block grid reach past a list, or stop a line short of its end; what follows it (a heading, the next
-    chapter's first lines, a sentence that mentions a year) stays as text. Without a line
-    break the end moves to the first full stop after that cue.
+    The vote and the block grid reach past a list, or stop a line short of its end. What
+    follows a list (a heading, the next chapter's first lines, a sentence that mentions a
+    year) stays as text. Without a line break the end moves to the first full stop after
+    that cue.
     """
     n = len(text)
     if b >= n:
@@ -189,12 +197,18 @@ def _snap_end(text: str, a: int, b: int) -> int:
         for m in pattern.finditer(text, max(a, b - WINDOW), hi):
             last = max(last, m.end())
     if last == -1:
-        return b
-    nl = text.find("\n", last, hi)
-    if nl != -1:
-        return nl + 1
-    stop = text.find(". ", last, hi)
-    return stop + 2 if stop != -1 else max(b, last)
+        end = b
+    elif (nl := text.find("\n", last, hi)) != -1:
+        end = nl + 1
+    elif (stop := text.find(". ", last, hi)) != -1:
+        end = stop + 2
+    else:
+        end = max(b, last)
+    # A heading in the last block or past it starts what follows the list.
+    for m in _HEADING_LIKE.finditer(text, max(a, b - STEP), end):
+        if not _YEAR.search(m.group()):
+            return m.start()
+    return end
 
 
 def _numbered_entries(segment: str) -> list[str]:
