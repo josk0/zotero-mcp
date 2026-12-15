@@ -910,6 +910,49 @@ def _recover_pages_without_pymupdf(path, parsed_pages, markdown_pages, candidate
     return out, {number for number, text in decided.items() if text is not None and not isinstance(text, _StillScanned)}
 
 
+class _RejectedPage:
+    """A page pdf-inspector rejects: blank and flagged, so the recovery routes read it."""
+
+    def __init__(self, page: int):
+        self.page, self.markdown, self.needs_ocr, self.ocr_reason = page, "", True, None
+
+
+class _PagesOneByOne:
+    def __init__(self, pages):
+        self.pages = pages
+
+
+def _pages_one_by_one(pdf_inspector, path: str, wanted: list[int] | None):
+    """A document pdf-inspector rejects as a whole, read one page at a time.
+
+    Some Ghostscript 8 and 9 files hold a few pages its parser rejects, and
+    such a page fails the whole document and the plain-text pass with it,
+    while the other pages read alone (2 of 38 pages, 36 of 146, in a library
+    of 10,000 PDFs: four files). Each rejected page comes back blank and
+    flagged, for PyMuPDF's text-layer recovery. None when the page count is
+    unknown or no page reads, so the caller raises the original error.
+    """
+    try:
+        numbers = wanted if wanted is not None else range(pdf_page_count(path))
+    except Exception:
+        return None
+    pages, read = [], 0
+    for number in numbers:
+        try:
+            page = pdf_inspector.extract_pages_markdown(path, pages=[number]).pages[0]
+            read += 1
+        except Exception:
+            page = _RejectedPage(number)
+        pages.append(page)
+    if not read:
+        return None
+    logger.info(
+        "pdf-inspector could not parse %s as a whole; read it page by page (%d of %d pages rejected)",
+        path, len(pages) - read, len(pages),
+    )
+    return _PagesOneByOne(pages)
+
+
 def extract_pdf(
     file_path: str | Path,
     *,
@@ -977,13 +1020,18 @@ def extract_pdf(
         fallback = can_fall_back and _text_layer_fallback(
             pdf_inspector, path, wanted=wanted, total=total, truncated=truncated,
         )
-        if not fallback or _reads_as_cipher(_replace_controls(fallback.text)):
-            raise
-        logger.info(
-            "pdf-inspector markdown failed for %s (%s); used the text layer",
-            path, exc,
+        if fallback and not _reads_as_cipher(_replace_controls(fallback.text)):
+            logger.info(
+                "pdf-inspector markdown failed for %s (%s); used the text layer",
+                path, exc,
+            )
+            return fallback
+        one_by_one = None if fallback or not isinstance(exc, ValueError) else _pages_one_by_one(
+            pdf_inspector, path, wanted,
         )
-        return fallback
+        if one_by_one is None:
+            raise
+        result = one_by_one
 
     if total is None:
         total = len(result.pages)

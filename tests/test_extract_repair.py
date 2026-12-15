@@ -126,3 +126,54 @@ def test_a_sound_pdf_is_never_re_saved(tmp_path, monkeypatch):
     monkeypatch.setattr(extract, "_repaired_pdf", lambda _path: pytest.fail("no repair for a sound file"))
     assert pdf_page_count(path) == 3
     assert extract_pdf(path).page_count == 3
+
+
+def _rejects_some_pages(monkeypatch, bad_pages):
+    """pdf-inspector as it reads some Ghostscript 8/9 files: a few pages it rejects
+    alone, and the whole document with them, in the file as written and in
+    PyMuPDF's re-saved copy alike. The plain-text pass fails too."""
+    import pdf_inspector
+
+    def rejecting(real):
+        def extract_pages_markdown(source, pages=None, **kwargs):
+            if pages is None or set(pages) & bad_pages:
+                raise ValueError("PDF parsing error: couldn't parse input")
+            return real(source, pages=pages, **kwargs)
+        return extract_pages_markdown
+
+    def extract_text(source, *args, **kwargs):
+        raise ValueError("PDF parsing error: couldn't parse input")
+
+    for name in ("extract_pages_markdown", "extract_pages_markdown_bytes"):
+        monkeypatch.setattr(pdf_inspector, name, rejecting(getattr(pdf_inspector, name)))
+    for name in ("extract_text", "extract_text_bytes"):
+        monkeypatch.setattr(pdf_inspector, name, extract_text)
+
+
+def test_a_page_the_parser_rejects_does_not_lose_the_document(tmp_path, monkeypatch):
+    path = tmp_path / "ghostscript.pdf"
+    path.write_bytes(_good_pdf())
+    _rejects_some_pages(monkeypatch, {1})
+    doc = extract_pdf(path)
+    assert doc.page_count == 3
+    assert doc.page_numbers == (0, 1, 2)
+    for number in (1, 2, 3):
+        assert f"Body text of page {number}" in doc.pages[number - 1]
+    assert doc.needs_ocr == ()
+
+
+def test_a_rejected_page_is_read_in_a_capped_read_too(tmp_path, monkeypatch):
+    path = tmp_path / "ghostscript.pdf"
+    path.write_bytes(_good_pdf())
+    _rejects_some_pages(monkeypatch, {0})
+    doc = extract_pdf(path, max_pages=2)
+    assert doc.page_numbers == (0, 1) and doc.truncated
+    assert "Body text of page 1" in doc.pages[0] and "Body text of page 2" in doc.pages[1]
+
+
+def test_a_document_whose_every_page_is_rejected_still_raises(tmp_path, monkeypatch):
+    path = tmp_path / "ghostscript.pdf"
+    path.write_bytes(_good_pdf())
+    _rejects_some_pages(monkeypatch, {0, 1, 2})
+    with pytest.raises(ValueError):
+        extract_pdf(path)
