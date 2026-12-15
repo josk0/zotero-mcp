@@ -38,7 +38,7 @@ NOTES_MIN_FORMULA = 0.03
 NOTES_MIN_NOTE_OPENING = 0.2
 
 _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
-# A page range ends an entry ("123–145.", also glued to a comma: "(1959),121-127."); a
+# A page range ends an entry ("123–145.", also glued to a comma: "(1987),114-139."); a
 # decimal range ("0.31-0.53", "0,31-0,53") is no cue.
 _CUE = re.compile(
     r"\b[Pp]p?\.(?=\s*\d)|\b[Dd][Oo][Ii]\b|University Press|\bPress\b|\b[Vv]ol\.|\bVerlag\b"
@@ -358,7 +358,7 @@ def _snap_end(text: str, a: int, b: int) -> int:
                 last = at
             if last != -1:
                 # The entry ends at the next full stop on its line. Past the line's end only
-                # its wrapped tail counts ("2000.", "(4), 329–361."), never the next paragraph.
+                # its wrapped tail counts ("2000.", "(4), 214–239."), never the next paragraph.
                 limit = min(n, max(b, last) + STEP)
                 br = _LINE_BREAK.search(text, last - 1, limit)
                 stop = _entry_stop(text, last - 1, br.end() if br else limit)

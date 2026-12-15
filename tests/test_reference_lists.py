@@ -1005,7 +1005,7 @@ class TestRealDataRegressions:
     def test_a_page_range_glued_to_a_comma_is_a_cue(self):
         from zotero_mcp.reference_lists import _CUE
 
-        assert _CUE.findall("Economica, 26 (1959),121-127. ") == ["121-127."]
+        assert _CUE.findall("Thingstudies, 26 (1987),114-139. ") == ["114-139."]
         assert _CUE.findall("between 0,31-0,53. ") == []
 
     @pytest.mark.parametrize(
@@ -1092,14 +1092,14 @@ class TestPortFindings:
         assert "94 References" in removed(text)
 
     def test_a_run_together_list_ending_without_a_full_stop_does_not_take_the_next_paragraph(self):
-        note = "**Publisher's Note** Springer Nature remains neutral with regard to jurisdictional claims.\n"
+        note = "**Publisher's Note** The publisher remains neutral with regard to jurisdictional claims.\n"
         text = "Intro prose.\n\n" + (self.ROW * 40) + "Smith, J. (2003). A title. https://doi.org/10.1/x\n\n" + note
         assert find_reference_spans(text)
         assert note in kept(text)
 
     @pytest.mark.parametrize(
         "tail",
-        ["\n\n2000.\n", "\n(4), 329–361.\n", "\n\nJ. Moravcsik and P. Temko, eds, Totowa: Rowman, pp. 137–50.\n"],
+        ["\n\n2000.\n", "\n(4), 214–239.\n", "\n\nA. Brown and C. Davis, eds, Newtown: Example Press, pp. 117–40.\n"],
     )
     def test_the_wrapped_tail_of_a_run_together_list_goes_with_it(self, tail):
         text = (
@@ -1171,10 +1171,10 @@ class TestRoundEight:
     @pytest.mark.parametrize(
         "tail",
         [
-            "Frankfurt a. M.\n\n1976.\n",
+            "Newtown a. M.\n\n1981.\n",
             "accessed\n\n2008.\n",
-            "Utilitas 18\n\n(4), 329–361.\n",
-            "In J. Barkow,\n\nL. Cosmides, and J. Tooby, *The Adapted Mind*. Oxford, Oxford University Press, 19 – 136.\n",
+            "Journal of Things 12\n\n(4), 214–239.\n",
+            "In A. Brown,\n\nC. Davis, and E. Fox, *A Collected Volume*. Oxford, Oxford University Press, 19 – 136.\n",
         ],
     )
     def test_a_citation_tail_goes_with_the_list(self, tail):
@@ -1195,11 +1195,10 @@ class TestRoundEight:
 
     def test_a_line_ending_after_an_initial_and_a_comma_is_unfinished(self):
         text = (
-            self.RUN
-            + "Smith, J. (2003) A title, edited by Brown, K.,\nTotowa: Rowman & Littlefield.\n\nFollowing prose.\n"
+            self.RUN + "Smith, J. (2003) A title, edited by Brown, K.,\nNewtown: Example & Sons.\n\nFollowing prose.\n"
         )
         kept = self.kept(text)
-        assert "Totowa" not in kept
+        assert "Newtown" not in kept
         assert "Following prose." in kept
 
     def test_a_list_running_to_the_end_of_the_text_ends_there(self):
