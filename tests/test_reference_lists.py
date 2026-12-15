@@ -800,3 +800,84 @@ class TestRoundFive:
         ]
         text = body(6000) + "\n\nReferences\n\n" + " ".join(rows) + "\n"
         assert "part 30" in removed(text)
+
+
+class TestRoundSix:
+    """OpenAI's fifth-round inputs, and a notes section split into several dense stretches."""
+
+    LEAD = "x" * 2999 + "\n"
+    ROW = "Smith, J. A study (2001), 11–19.".ljust(49) + "\n"
+
+    @staticmethod
+    def line(s):
+        return s.ljust(49) + "\n"
+
+    @pytest.mark.parametrize("text", ["A." * 300_000, "9" * 600_000, "Ab.C" * 150_000])
+    def test_cues_are_counted_in_linear_time(self, text):
+        import time
+
+        from zotero_mcp.reference_lists import _Counts
+
+        t0 = time.perf_counter()
+        _Counts(text)
+        assert time.perf_counter() - t0 < 2
+
+    def test_an_appendix_after_a_blank_line_ends_a_list_whatever_follows(self):
+        text = self.LEAD + self.ROW * 60 + "\nAppendix\n\nHowever, the committee reopened talks in 2020 (p. 5).\n"
+        assert find_reference_spans(text)
+        assert "Appendix\n\nHowever, the committee reopened talks in 2020 (p. 5)." in kept(text)
+
+    def test_a_short_citing_stretch_is_not_made_long_by_the_lines_after_it(self):
+        text = (
+            self.LEAD
+            + self.line("Miller cites Smith (2001, p. 12) on tax law.") * 30
+            + self.line("The committee met in 2020 to discuss tax law.") * 10
+        )
+        assert find_reference_spans(text) == []
+
+    def test_a_wrapped_last_entry_after_a_title_case_line_is_removed(self):
+        text = (
+            self.LEAD
+            + self.ROW * 60
+            + "Ada Lovelace. A Study of Committees.\nJournal of Inquiry 2 (2001), pp. 11–19.\n"
+        )
+        assert "Journal of Inquiry 2" not in kept(text)
+
+    def test_prose_after_a_page_break_after_a_list_is_kept(self):
+        text = (
+            self.LEAD
+            + (self.ROW * 60).rstrip("\n")
+            + "\fThe committee met again.\nAs J. K. Abbott showed (p. 5), talks resumed in 2021.\n"
+        )
+        assert find_reference_spans(text)
+        assert "As J. K. Abbott" in kept(text)
+
+    @pytest.mark.parametrize("sep", ["\n", "\r\n", "\f"])
+    @pytest.mark.parametrize("author", ["John von Neumann", "[Hopper et al., 1960] Grace Hopper", "Grace Hopper"])
+    def test_entries_whose_only_cue_is_the_year_at_the_end(self, sep, author):
+        rows = sep.join(
+            f"{author}. A study of computing, part {i}. Computing Surveys, New York, {1960 + i}." for i in range(40)
+        )
+        assert "part 30" in removed(self.LEAD + rows + "\n")
+
+    def test_a_timeline_with_a_place_before_the_comma_is_not_a_list(self):
+        rows = "".join(
+            f"In Paris, delegates reopened talks. A second report followed. A third appeared in Lyon, {1950 + i}.\n"
+            for i in range(40)
+        )
+        assert find_reference_spans(self.LEAD + rows + "plain " * 300) == []
+
+    def test_a_notes_section_split_into_stretches_is_kept_whole(self):
+        def cite(i):
+            return f"{i} {SURNAMES[i % 16]}, A. B. A study (Cambridge: Cambridge University Press, {1960 + i}), p. {i}."
+
+        def comment(i):
+            return f"{i} Taking point {i} out of the figures would not help, since voters object to any change."
+
+        first = " ".join(comment(i) if i % 3 == 0 else cite(i) for i in range(1, 37))
+        gap = " " + "plain words of a long comment that holds no citation at all. " * 20
+        # On its own the second stretch reads as a list: every note in it is a full citation.
+        second = " ".join(cite(i) for i in range(37, 70))
+        assert find_reference_spans(body(4000) + "\n\n" + "\n\n".join(cite(i) for i in range(1, 34)))
+        text = body(4000) + "\n\nNotes\n\n" + first + gap + second + "\n\n" + body(2000, 1)
+        assert find_reference_spans(text) == []
