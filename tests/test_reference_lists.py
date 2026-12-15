@@ -529,6 +529,9 @@ def test_full_citation_notes_with_one_ibid_are_kept():
     ]
     notes[14] = "15. Ibid."
     text = body(4000) + "\n\n" + "\n".join(notes)
+    from zotero_mcp.reference_lists import _candidate_stretches, _Counts
+
+    assert _candidate_stretches(_Counts(text))  # dense enough to be tested at all
     assert find_reference_spans(text) == []
 
 
@@ -556,3 +559,121 @@ def test_a_heading_after_a_list_stops_it_even_before_a_citing_line(first_line, p
     text = body(6000) + "x" * pad + bibliography(40) + after
     assert find_reference_spans(text)
     assert after.strip() in kept(text)
+
+
+class TestRoundFour:
+    LEAD = "x" * 2999 + "\n"
+    ROW = "Smith, J. A study (2001), 11–19.".ljust(49) + "\n"
+
+    @pytest.mark.parametrize(
+        "line", ["As J. K. Abbott showed (p. 5), the committee met again.", "The committee last met in 2020."]
+    )
+    def test_a_citing_line_after_a_list_without_a_heading_is_kept(self, line):
+        after = f"\n\n{line}\n" + body(4000, 3)
+        text = body(6000) + bibliography(40) + after
+        assert find_reference_spans(text)
+        assert after.strip() in kept(text)
+
+    def test_a_trailing_ibid_still_shows_notes(self):
+        notes = "".join(f"{i}. Smith, J. A study (2001), 11–19.".ljust(99) + "\n" for i in range(1, 30))
+        text = self.LEAD + notes + "30. Ibid.\n" + "plain " * 100
+        assert find_reference_spans(text) == []
+
+    def test_an_appendix_after_a_list_at_the_end_of_the_text_is_kept(self):
+        text = self.LEAD + self.ROW * 61 + "\nAppendix\n\nThe committee met again.\n"
+        assert find_reference_spans(text)
+        assert "Appendix\n\nThe committee met again." in kept(text)
+
+    def test_run_together_list_ends_at_its_last_entry(self):
+        text = self.LEAD + (self.ROW[:-1] + " ") * 60 + "The body resumes. " + "plain " * 100
+        assert "The body resumes." in kept(text)
+        assert "11–19." not in kept(text)[-700:]
+
+    def test_a_cue_in_prose_after_a_list_is_not_an_entry(self):
+        text = self.LEAD + self.ROW * 60 + "Appendix\nThe committee met again (see pp. 5–6).\n" + "plain " * 100
+        assert "Appendix\nThe committee met again (see pp. 5–6)." in kept(text)
+
+    def test_a_wrapped_entry_line_is_no_heading(self):
+        text = self.LEAD + self.ROW * 59 + "\nJournal of Inquiry\n(2001), 21–24.\n" + "plain " * 100
+        assert "Journal of Inquiry" not in kept(text)
+
+    def test_line_start_numbers_win_over_numbers_inside_entries(self):
+        from zotero_mcp.reference_lists import _is_notes
+
+        seg = "".join(
+            f"{i}. Smith, J. A study (2001), 11–19. Accessed {i + 1} May 2020.\n{i + 1}. Ibid.\n"
+            for i in range(1, 30, 2)
+        )
+        assert _is_notes(seg, 0, len(seg))
+
+    def test_a_chain_after_a_long_gap_is_found(self):
+        from zotero_mcp.reference_lists import _numbered_entries
+
+        seg = "1. Preface\n" + "plain " * 1400 + "\n" + "".join(f"{i}. Entry {i}.\n" for i in range(2, 7))
+        assert len(_numbered_entries(seg)) == 5
+
+    def test_a_notes_heading_between_page_breaks(self):
+        text = body(4000) + "\fNotes\f" + "\n".join(f"{i}. Smith, J. A study (2001), 11–19." for i in range(1, 80))
+        assert find_reference_spans(text) == []
+
+    @pytest.mark.parametrize(
+        "odd", ["21. On the Origin of Committees. London, 1990.", "21. See, J. A study. Journal 3, 1–9 (1990)."]
+    )
+    def test_one_title_first_or_see_entry_does_not_make_a_short_list_notes(self, odd):
+        entries = [
+            f"{i}. {SURNAMES[i % 16]}, A. B. A study, part {i}. Journal of Inquiry {12 + i}, {100 + i}–{120 + i} ({1960 + i})."
+            for i in range(1, 31)
+        ]
+        entries[20] = odd
+        text = body(4000) + "\n\n" + "\n".join(entries)
+        assert "part 30" in removed(text)
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="chromadb is incompatible with Python 3.14+")
+def test_kept_text_is_counted_before_the_passage_cap(monkeypatch):
+    on, ss = _search(monkeypatch, True)
+    on._chunking_config["max_chunks_per_item"] = 1
+    text = "A short introduction of a few words.\n\n" + bibliography(40, heading=None).lstrip() + "\n\n" + body(500, 1)
+    assert find_reference_spans(text)
+    passages = _records(on, ss, text)[1:]
+    assert not any("decision making under constraint" in r["document"] for r in passages)
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="chromadb is incompatible with Python 3.14+")
+def test_a_recognised_heading_right_after_a_list_keeps_its_label(monkeypatch):
+    on, ss = _search(monkeypatch, True)
+    text = body(9000) + bibliography(40) + "\n\nAppendix\n\n" + body(4000, 2)
+    passages = _records(on, ss, text)[1:]
+    after = [r for r in passages if r["metadata"]["char_start"] >= text.index("\n\nAppendix")]
+    assert after and after[0]["metadata"]["section"] == "Appendix"
+
+
+# SHA-256 of the records v0.18.0 builds for these texts (json.dumps, sort_keys=True).
+_V0_18_0_RECORDS = {
+    "article": "02b7e411079424fc402a764acaee09186bd99e8276a6e5352b877ab9cd1c3144",
+    "notes_then_list": "585d71571e2048d5e08bf355d2253cace75857123bacafd27dc84ca0748ec733",
+    "plain": "b2a027f18d1eb5d168c8cf5fb09107780c50893cf5715c31e6baad85fc33cc02",
+}
+
+
+@pytest.mark.skipif(sys.version_info >= (3, 14), reason="chromadb is incompatible with Python 3.14+")
+@pytest.mark.parametrize("strip", [None, False])
+def test_records_with_the_setting_off_are_those_of_v0_18_0(monkeypatch, strip):
+    import hashlib
+    import json
+
+    texts = {
+        "article": body(9000) + bibliography(40) + "\n\nAppendix\n\n" + body(4000, 2),
+        "notes_then_list": "\n\f  "
+        + body(6000)
+        + endnotes(40)
+        + bibliography(30, heading="Bibliography")
+        + "\f"
+        + body(2000, 1),
+        "plain": body(12000, 3),
+    }
+    search, ss = _search(monkeypatch, strip)
+    for name, text in texts.items():
+        recs = _records(search, ss, text)
+        digest = hashlib.sha256(json.dumps(recs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        assert digest == _V0_18_0_RECORDS[name], name

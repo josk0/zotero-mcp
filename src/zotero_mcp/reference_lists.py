@@ -26,12 +26,15 @@ MIN_FLAGGED = 4
 MIN_SPAN = 2000
 #: Kept text shorter than this (a page number, a title line) leaves the list-only file whole.
 MIN_KEPT = 200
-#: A numbered segment is notes when at least this share of its entries has no year, or
-#: at least this share opens the way notes do (``See``, ``Ibid.``, ``I``, ...). On the
-#: evaluation library no numbered reference list had an entry opening that way, while
+#: A numbered segment is notes when at least NOTES_MIN_NO_YEAR of its entries have no
+#: year, when at least NOTES_MIN_FORMULA open with a citation formula only notes use
+#: (``Ibid.``, ``See``, ``Cf.``), or when at least NOTES_MIN_NOTE_OPENING open the way notes
+#: do in general (also ``On this``, ``I``, ``It``, which can open a title too). On the
+#: evaluation library no numbered reference list had an entry opening with a formula, while
 #: endnote sections made almost wholly of dated full citations had one in 5 to 20.
 NOTES_MIN_NO_YEAR = 0.2
-NOTES_MIN_NOTE_OPENING = 0.03
+NOTES_MIN_FORMULA = 0.03
+NOTES_MIN_NOTE_OPENING = 0.2
 
 _YEAR = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\b")
 # A page range ends an entry ("123–145."); a decimal range ("0.31-0.53") is no cue.
@@ -42,19 +45,23 @@ _CUE = re.compile(
 # An author initial; place and era abbreviations (U.S., E.U., D.C., B.C.) are not initials.
 # A line that ends with a year, as entries without page numbers do ("..., 31, 2018.").
 _YEAR_AT_LINE_END = re.compile(r"\b(?:1[89]|20)\d\d[a-z]?\)?\.?[ \t]*\r?$", re.M)
-_INITIAL = re.compile(r"(?<![A-Z]\.)\b(?!(?:U\.[SKN]|E\.U|D\.C|A\.D|B\.C|A\.M|P\.M)\.)[A-Z]\.(?:\s?[A-Z]\.)?[,\s]")
+_INITIAL = re.compile(
+    r"(?<![A-Z]\.)\b(?!(?:U\.[SKN]|E\.U|D\.C|A\.D|B\.C|A\.M|P\.M)(?![a-z]))[A-Z]\.(?:\s?[A-Z]\.)?[,\s]"
+)
 # Headings stand alone on a line; a page break (form feed) also starts one.
 _LINE_START = r"(?:^|(?<=\f))"
 _LIST_HEADING = re.compile(
     _LINE_START + r"[#*_ \t]*(?:references|bibliography|works cited|literature cited"
-    r"|literatur(?:verzeichnis)?)[*_ \t:.]*\r?$",
+    r"|literatur(?:verzeichnis)?)[*_ \t:.]*\r?(?:$|(?=\f))",
     re.I | re.M,
 )
-_NOTES_HEADING = re.compile(_LINE_START + r"[#*_ \t]*(?:notes|endnotes|anmerkungen)[*_ \t:.]*\r?$", re.I | re.M)
+_NOTES_HEADING = re.compile(
+    _LINE_START + r"[#*_ \t]*(?:notes|endnotes|anmerkungen)[*_ \t:.]*\r?(?:$|(?=\f))", re.I | re.M
+)
 # A heading that names both: where a stretch starts and where it is cut, but whether it is
 # kept is left to its content (it may hold notes or only citations).
 _MIXED_HEADING = re.compile(
-    _LINE_START + r"[#*_ \t]*(?:notes and references|references and notes)[*_ \t:.]*\r?$", re.I | re.M
+    _LINE_START + r"[#*_ \t]*(?:notes and references|references and notes)[*_ \t:.]*\r?(?:$|(?=\f))", re.I | re.M
 )
 # An entry number at a line start or after whitespace: 1.  1)  [1]  or a bare 1, before a
 # capital (any script) or a note's lower-case opening (vgl., ebd., cf., ibid., id., see).
@@ -68,6 +75,14 @@ _ENTRY_MARK = re.compile(
 _ANY_YEAR = re.compile(r"\b(?:1[5-9]|20)\d\d[a-z]?\b|\bn\.\s?d\.|\bforthcoming\b|\bin press\b", re.I)
 
 
+# A citation formula that opens notes and never a bibliography entry or a title
+# ("See, J." is an author named See).
+_NOTE_FORMULA = re.compile(
+    r"\s*[*_]*(?:see\b(?!,)|but see\b|cf\.|ibid\b|id\.|op\.\s?cit|compare\b|quoted\b|cited\b"
+    r"|for (?:example|instance|further|more on|discussions?|an overview|a (?:discussion|critique|review|survey|summary))\b"
+    r"|vgl\.|siehe\b|ebd\.)",
+    re.I,
+)
 # How a note opens and a bibliography entry (author or title first) does not.
 _NOTE_OPENING = re.compile(
     r"\s*[*_]*(?:see\b|cf\.|ibid\b|id\.|op\.\s?cit|compare\b|quoted\b|cited\b|note\b"
@@ -141,14 +156,23 @@ def _candidate_stretches(c: _Counts) -> list[tuple[int, int]]:
     return trimmed
 
 
-def _headings(pattern: re.Pattern[str], text: str, lo: int, hi: int) -> list[int]:
-    """Starts of the headings in ``[lo, hi)``, each tested against its whole line.
+def _line_matches(pattern: re.Pattern[str], text: str, lo: int, hi: int) -> list[re.Match[str]]:
+    """Matches of a line-anchored ``pattern`` that start in ``[lo, hi)``, tested against their
+    whole line: ``finditer``'s ``endpos`` would let ``$`` match in the middle of a line."""
+    n = len(text)
+    out = []
+    # A heading or an entry's last line is short: a line running past hi + 200 is not one.
+    for m in pattern.finditer(text, lo, min(n, hi + 200)):
+        if m.start() >= hi:
+            break
+        if m.end() == n or text[m.end()] in "\r\n\f":
+            out.append(m)
+    return out
 
-    ``finditer``'s ``endpos`` would let ``$`` match in the middle of a line.
-    """
-    eol = text.find("\n", hi)
-    end = len(text) if eol == -1 else eol
-    return [m.start() for m in pattern.finditer(text, lo, end) if m.start() < hi]
+
+def _headings(pattern: re.Pattern[str], text: str, lo: int, hi: int) -> list[int]:
+    """Starts of the headings in ``[lo, hi)``."""
+    return [m.start() for m in _line_matches(pattern, text, lo, hi)]
 
 
 def _snap_start(text: str, a: int, c: _Counts, floor: int = 0) -> int:
@@ -156,14 +180,15 @@ def _snap_start(text: str, a: int, c: _Counts, floor: int = 0) -> int:
 
     Never before ``floor``, the end of the previous candidate (kept or not), so a stretch
     cannot reach back into one that was kept as notes; and never back across a block with
-    no year, cue or initial, which is body text, not a preamble to the list.
+    no year, cue or initial, which is body text, not a preamble to the list. (Only the
+    last heading is tried: an earlier one lies behind the same blocks and more.)
     """
     lo, hi = max(floor, a - WINDOW), min(len(text), a + STEP)
     headings = sorted(_headings(_LIST_HEADING, text, lo, hi) + _headings(_MIXED_HEADING, text, lo, hi))
-    for h in reversed(headings):
+    if headings:
+        h = headings[-1]
         if h >= a or all(c.any_signal(k) for k in range(h // STEP + 1, a // STEP)):
             return h
-        break
     if a == 0 or text[a - 1] == "\n":
         return a
     # Forward, not back: a few entries left in cost less than body text taken out.
@@ -172,66 +197,122 @@ def _snap_start(text: str, a: int, c: _Counts, floor: int = 0) -> int:
 
 
 # A line that looks like the heading of what follows a list: short, after a blank line or a
-# page break, with no year and no closing full stop or comma ("Appendix", "## Chapter 2").
+# page break, with no closing full stop or comma ("Appendix", "## Chapter 2").
 _HEADING_LIKE = re.compile(
-    r"(?:(?<=\n\n)|(?<=\f)|(?<=\n\r\n))[ \t#*_]*[A-Z0-9][^\n]{0,78}(?<![.,;:])[ \t*_]*\r?$", re.M
+    r"(?:(?<=\n\n)|(?<=\f)|(?<=\n\r\n))[ \t#*_]*[A-Z0-9](?:[^\n]{0,77}[^\s.,;:*_])?[ \t*_]*\r?$", re.M
 )
+# Where a paragraph starts: after a blank line or a page break.
+_PARAGRAPH_BREAK = re.compile(r"\n[ \t\r]*\n|\f")
+#: A line longer than this is run-together text, cut at sentences instead of lines.
+_LONG_LINE = 400
+
+
+def _entry_line(text: str, ls: int, le: int, a: int) -> bool:
+    """Whether the line ``text[ls:le]`` reads as part of a list entry.
+
+    It needs a cue, an initial, or a year closing the line, and its paragraph needs a year:
+    a sentence after a list that cites a page, or ends with a year, is prose. A line whose
+    only sign is a closing year also needs the commas or quotes of a citation.
+    """
+    line = text[ls:le]
+    cue = _CUE.search(line) or _INITIAL.search(line)
+    if not cue and not _YEAR_AT_LINE_END.search(line):
+        return False
+    if not cue and line.count(",") < 2 and not any(q in line for q in '*"“”'):
+        return False
+    lo = max(a, ls - 600)
+    breaks = [m.end() for m in _PARAGRAPH_BREAK.finditer(text, lo, ls + 1)]
+    para = text[breaks[-1] if breaks else lo : le]
+    return bool(_ANY_YEAR.search(para))
 
 
 def _snap_end(text: str, a: int, b: int) -> int:
-    """Move a stretch's end to the end of the line of its last citation cue or initial,
-    or of its last line that ends with a year; never past a heading near the end.
+    """Move a stretch's end to the end of the list: the end of its last entry line.
 
     The vote and the block grid reach past a list, or stop a line short of its end. What
-    follows a list (a heading, the next chapter's first lines, a sentence that mentions a
-    year) stays as text. Without a line break the end moves to the first full stop after
-    that cue.
+    follows a list (a heading, the next chapter's first lines, a sentence that cites a page
+    or mentions a year) stays as text. Run-together text is cut after the last sentence
+    with a citation sign. When in doubt the end stays where it is or moves back.
     """
     n = len(text)
-    if b >= n:
-        return n
-    # The vote can also stop short of the last entry or two: look one block past the end.
-    hi = min(n, b + STEP)
-    last = -1
-    for pattern in (_CUE, _INITIAL, _YEAR_AT_LINE_END):
-        for m in pattern.finditer(text, max(a, b - WINDOW), hi):
-            last = max(last, m.end())
-    if last == -1:
-        end = b
-    elif (nl := text.find("\n", last, hi)) != -1:
-        end = nl + 1
-    elif (stop := text.find(". ", last, hi)) != -1:
-        end = stop + 2
-    else:
-        end = max(b, last)
+    # Finish the line the block edge cut, if it ends within a block, then take the lines
+    # after it that read as entries (the vote can stop an entry or two short).
+    eol = text.find("\n", b, min(n, b + STEP)) if b < n else -1
+    hi = n if b >= n else (eol + 1 if eol != -1 else b)
+    while hi < min(n, b + 2 * STEP):
+        nxt = text.find("\n", hi)
+        nle = n if nxt == -1 else nxt + 1
+        if nle - hi > _LONG_LINE or not _entry_line(text, hi, nle, a):
+            break
+        hi = nle
+    lo = max(a, b - WINDOW)
+    end = None
+    le = hi
+    while le > lo:
+        ls = text.rfind("\n", lo, le - 1) + 1 if le - 1 > lo else lo
+        ls = max(ls, lo)
+        if le - ls > _LONG_LINE:
+            # Run-together entries: the end of the last sentence holding a sign. A cue may
+            # have taken the full stop itself ("123-145."), so look from just before it.
+            last = max(
+                (m.end() for pat in (_CUE, _INITIAL, _YEAR) for m in pat.finditer(text, max(ls, lo), min(le, b))),
+                default=-1,
+            )
+            if last != -1:
+                stop = text.find(". ", last - 1, min(n, b + STEP))
+                end = stop + 2 if stop != -1 else min(b, le)
+            break
+        if _entry_line(text, ls, le, a):
+            end = le
+            break
+        le = ls
+    if end is None:
+        return min(b, n)
     # A heading in the last block or past it starts what follows the list.
-    for m in _HEADING_LIKE.finditer(text, max(a, b - STEP), end):
-        if not _YEAR.search(m.group()):
-            return m.start()
+    # A heading in the last block or past it starts what follows the list, unless the line
+    # after it reads as an entry (then it was the wrapped first line of one).
+    for m in _line_matches(_HEADING_LIKE, text, max(a, b - STEP), end):
+        if _YEAR.search(m.group()):
+            continue
+        ns = m.end() + (text[m.end()] == "\r") + 1 if m.end() < n else n
+        nxt = text.find("\n", ns)
+        if ns < n and _entry_line(text, ns, n if nxt == -1 else nxt + 1, a):
+            continue
+        return m.start()
     return end
+
+
+def _chain_marks(marks: list[re.Match[str]]) -> list[re.Match[str]]:
+    """The longest chain of entry numbers n, n+1, n+2 ... among ``marks``.
+
+    A number that does not continue a chain (a page cited in a note, a volume, a day of
+    the month) is skipped. A link longer than two windows starts a new chain, and a chain
+    whose entries average over a window apart is page numbers or volumes, not a list.
+    Marks are taken in text order; the same number again replaces the earlier one only
+    when it continues a longer chain.
+    """
+    chains: dict[int, list[re.Match[str]]] = {}
+    for m in marks:
+        num = int(m.group(1))
+        prev = chains.get(num - 1)
+        if prev and m.start() - prev[-1].start() > 2 * WINDOW:
+            prev = None
+        chain = [*prev, m] if prev else [m]
+        if len(chain) > len(chains.get(num, ())):
+            chains[num] = chain
+    good = [ch for ch in chains.values() if len(ch) >= 4 and (ch[-1].start() - ch[0].start()) / (len(ch) - 1) <= WINDOW]
+    return max(good, key=len, default=[])
 
 
 def _numbered_entries(segment: str) -> list[str]:
     """The entries of the longest chain of entry numbers 1, 2, 3 ..., or [] below 4 entries.
 
-    A number that does not continue a chain (a page cited in a note, a volume, a day of
-    the month, a page number of the PDF) is skipped, not taken as the end of the run.
+    Numbers at line starts are tried first, so a number inside an entry that happens to
+    continue the count ("Accessed 3 May") does not take the place of the real mark.
     """
-    chains: dict[int, list[re.Match[str]]] = {}
-    for m in _ENTRY_MARK.finditer(segment):
-        num = int(m.group(1))
-        prev = chains.get(num - 1)
-        chain = [*prev, m] if prev else [m]
-        # The same number again (a page number, a volume, a repeated mark) replaces the
-        # earlier one only when it continues a longer chain.
-        if len(chain) > len(chains.get(num, ())):
-            chains[num] = chain
-    best = max(chains.values(), key=len, default=[])
-    if len(best) < 4:
-        return []
-    # Numbers this far apart are page numbers or volumes, not the entries of a list.
-    if (best[-1].start() - best[0].start()) / (len(best) - 1) > WINDOW:
-        return []
+    marks = list(_ENTRY_MARK.finditer(segment))
+    at_line_start = [m for m in marks if m.start() == 0 or segment[m.start() - 1] in "\n\f"]
+    best = _chain_marks(at_line_start) or _chain_marks(marks)
     entries = []
     for i, m in enumerate(best):
         end = best[i + 1].start() if i + 1 < len(best) else len(segment)
@@ -251,9 +332,11 @@ def _is_notes(text: str, a: int, b: int) -> bool:
     entries = [e for e in _numbered_entries(text[a:b]) if len(e.strip()) >= 3]
     if len(entries) < 4:
         return False
+    n = len(entries)
     no_year = sum(not _ANY_YEAR.search(e) for e in entries)
-    note_opening = sum(bool(_NOTE_OPENING.match(e)) for e in entries)
-    return no_year / len(entries) >= NOTES_MIN_NO_YEAR or note_opening / len(entries) >= NOTES_MIN_NOTE_OPENING
+    formula = sum(bool(_NOTE_FORMULA.match(e)) for e in entries)
+    opening = sum(bool(_NOTE_OPENING.match(e)) for e in entries)
+    return no_year / n >= NOTES_MIN_NO_YEAR or formula / n >= NOTES_MIN_FORMULA or opening / n >= NOTES_MIN_NOTE_OPENING
 
 
 def _segments(text: str, a: int, b: int) -> list[tuple[int, int]]:
@@ -274,22 +357,40 @@ def find_reference_spans(text: str) -> list[tuple[int, int]]:
     """
     if not text or len(text) < MIN_SPAN:
         return []
+    from .semantic_search import _section_offsets
+
     counts = _Counts(text)
+    candidates = _candidate_stretches(counts)
+    if not candidates:
+        return []
+    # A recognised section heading other than "References" (Appendix, a new chapter) ends
+    # a list.
+    stops = [pos for pos, label in _section_offsets(text) if label != "References"]
     spans: list[tuple[int, int]] = []
     floor = 0
-    for a, b in _candidate_stretches(counts):
+    for a, raw_b in candidates:
         a = max(_snap_start(text, a, counts, floor), floor)
-        b, raw_b = _snap_end(text, a, b), b
+        b = _snap_end(text, a, raw_b)
         floor = max(b, raw_b)
-        if b - a < MIN_SPAN:
-            continue
-        for x, y in _segments(text, a, b):
-            if y - x >= MIN_SPAN and not _is_notes(text, x, y):
+        # Notes or list is decided on the whole stretch, before its end is refined: the
+        # last note ("Ibid.") may be what shows it is notes.
+        for x, y in _segments(text, a, max(b, raw_b)):
+            y_cut = min([y, b] + [p for p in stops if x < p < y])
+            if y_cut - x >= MIN_SPAN and not _is_notes(text, x, y):
                 if spans and spans[-1][1] == x:
-                    spans[-1] = (spans[-1][0], y)
+                    spans[-1] = (spans[-1][0], y_cut)
                 else:
-                    spans.append((x, y))
+                    spans.append((x, y_cut))
     return spans
+
+
+def kept_chars(text: str, spans: list[tuple[int, int]]) -> int:
+    """Non-space characters of ``text`` outside ``spans``."""
+    total, at = 0, 0
+    for a, b in [*spans, (len(text), len(text))]:
+        total += len(text[at:a].strip())
+        at = b
+    return total
 
 
 def split_into_passages_excluding(

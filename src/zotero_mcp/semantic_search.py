@@ -63,7 +63,7 @@ from .extract import (
 from .identifiers import metadata_match_keys
 from .local_db import PERSONAL_LIBRARY_GROUP_ID, LocalZoteroReader
 from .reference_lists import MIN_KEPT as REFERENCE_MIN_KEPT
-from .reference_lists import find_reference_spans, split_into_passages_excluding
+from .reference_lists import find_reference_spans, kept_chars, split_into_passages_excluding
 from .semantic_filters import (
     OWNER_FIELDS,
     combine,
@@ -5299,10 +5299,10 @@ class ZoteroSemanticSearch:
         if _config_flag(self._chunking_config.get("strip_reference_lists")):
             # Offsets stay offsets into the whole text, so page and section hold.
             spans = find_reference_spans(text)
-            if spans:
+            # Little text left beside the list (a page number, a title line, or a very
+            # short text): the file is split whole.
+            if spans and kept_chars(text, spans) >= REFERENCE_MIN_KEPT:
                 passages = split_into_passages_excluding(text, spans, *chunk_args)
-                if sum(len(chunk) for chunk, _, _ in passages) < REFERENCE_MIN_KEPT:
-                    passages = []  # only a page number or a title line beside the list
         if not passages:
             # Setting off, no list found, or nothing left but the list: an
             # attachment record without passages would read as a passage gap.

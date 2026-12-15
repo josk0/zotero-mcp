@@ -257,12 +257,12 @@ Two consequences:
   Unlabelled passages are still searched; only a `section` filter excludes
   them.
 
-To keep reference lists out of the results, there are two ways. A filter
-`{"section": {"$ne": "References"}}` needs no re-indexing, but it only reaches
-lists under a heading the parser recognises. The
+A `section` filter is not a way to keep reference lists out: it also drops every
+unlabelled passage. The
 [`strip_reference_lists`](configuration.md#leaving-reference-lists-out) setting
-leaves lists out of the passages altogether, with or without a heading, and
-saves their embedding cost; it applies to files indexed after it is turned on.
+keeps lists out of the passages instead, with or without a heading, and saves their
+embedding cost. It applies to files indexed after it is turned on; the file's own
+record still holds the whole text, list included.
 
 ## Filters
 

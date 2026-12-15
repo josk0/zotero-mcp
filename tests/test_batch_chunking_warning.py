@@ -218,12 +218,14 @@ def test_db_status_notes_small_model_limit_when_chunking_is_off(monkeypatch, tmp
     [(True, True), (False, False), ("true", True), ("false", False), ("no", False)],
 )
 def test_strip_reference_lists_is_read_from_config_json(monkeypatch, tmp_path, value, on):
-    search = _build_search(monkeypatch, tmp_path, batch=False, chunking=True)
+    monkeypatch.setattr(semantic_search, "get_zotero_client", lambda: FakeZoteroClient())
+    monkeypatch.setattr(semantic_search, "is_local_mode", lambda: False)
     config_path = tmp_path / "config.json"
+    _write_config(tmp_path, batch=False, chunking=True)
     cfg = json.loads(config_path.read_text())
     cfg["semantic_search"]["chunking"]["strip_reference_lists"] = value
     config_path.write_text(json.dumps(cfg))
-    search = semantic_search.ZoteroSemanticSearch(chroma_client=search.chroma_client, config_path=str(config_path))
+    search = semantic_search.ZoteroSemanticSearch(chroma_client=FakeChroma("openai"), config_path=str(config_path))
 
     status = search.get_database_status()
 
