@@ -75,8 +75,14 @@ _INITIAL = re.compile(
 )
 # Headings stand alone on a line; a page break (form feed) also starts one.
 _LINE_START = r"(?:^|(?<=\f))"
-# A heading may carry its section number ("7. Notes", "VII. REFERENCES", "## 7.2 Bibliography").
-_HEAD_START = _LINE_START + r"[#*_ \t]*(?:(?:\d{1,2}(?:\.\d{1,2})*\.?|[IVXLC]{1,6}\.?)[ \t]+[*_]*)?"
+# A heading may carry its section number: "7. Notes", "VII. REFERENCES", "7.2. Bibliography",
+# or after a Markdown "#" a bare one ("# 7 References"). A bare number without "#" is a
+# page header ("94 References"), which must not cut the list it runs over.
+_SECTION_NUMBER = r"(?:\d{1,2}(?:\.\d{1,2})*|[IVXLC]{1,6})"
+_HEAD_START = (
+    _LINE_START + r"(?:[ \t]*#+[ \t]*[*_]*(?:" + _SECTION_NUMBER + r"\.?[ \t]+[*_]*)?"
+    r"|[#*_ \t]*(?:" + _SECTION_NUMBER + r"\.[ \t]+[*_]*)?)"
+)
 _HEAD_END = r"[*_ \t:.#]*\r?(?:$|(?=\f))"
 _LIST_HEADING = re.compile(
     _HEAD_START + r"(?:references|bibliography|works cited|literature cited"

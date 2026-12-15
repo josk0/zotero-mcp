@@ -1064,13 +1064,13 @@ class TestPortFindings:
     NOTES = "".join(f"{i}. Smith, J. A. 2001. A Title. Journal 3(2): 101-145.\n" for i in range(1, 60))
 
     @pytest.mark.parametrize(
-        "heading", ["7. Notes", "7 Notes", "VII. NOTES", "## 7. Notes", "**7. Notes**", "Notes ##"]
+        "heading", ["7. Notes", "# 7 Notes", "VII. NOTES", "## 7. Notes", "**7. Notes**", "Notes ##"]
     )
     def test_a_numbered_notes_heading_keeps_the_notes(self, heading):
         text = body(3000) + "\n\n" + heading + "\n" + self.NOTES
         assert find_reference_spans(text) == []
 
-    @pytest.mark.parametrize("heading", ["7. References", "VII. REFERENCES", "7.2 Bibliography"])
+    @pytest.mark.parametrize("heading", ["7. References", "VII. REFERENCES", "7.2. Bibliography", "# 7 References"])
     def test_a_numbered_list_heading_goes_with_its_list(self, heading):
         text = body(3000) + "\n\n" + heading + "\n" + bibliography(40, None) + "\n\nAppendix\n\n" + body(2000, 1)
         assert heading in removed(text)
@@ -1083,3 +1083,10 @@ class TestPortFindings:
         assert _ENTRY_START.match(line)
         authors = f"Jean{hyphen}Paul Sartre, Simone de Beauvoir"
         assert _is_author_list(authors, 0, len(authors))
+
+    def test_a_running_head_with_a_page_number_does_not_cut_a_list(self):
+        pages = [bibliography(12, None, start=12 * i).strip() for i in range(6)]
+        text = body(3000) + "\n\nReferences\n" + "".join(f"{p}\n\f{94 + i} References\n" for i, p in enumerate(pages))
+        text += "\n\nAppendix\n\n" + body(2000, 1)
+        assert len(find_reference_spans(text)) == 1
+        assert "94 References" in removed(text)
