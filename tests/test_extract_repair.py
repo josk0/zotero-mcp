@@ -187,10 +187,10 @@ def test_a_capped_read_asks_only_for_the_pages_it_keeps(tmp_path, monkeypatch):
 
 def test_an_explicit_sparse_page_list_keeps_its_order(tmp_path, monkeypatch):
     path = _pdf(tmp_path, pages=6)
-    calls = _rejects_some_pages(monkeypatch, {4})
-    doc = extract_pdf(path, pages=[5, 1, 4])
-    assert doc.page_numbers == (5, 1, 4)
-    for number, text in zip((5, 1, 4), doc.pages):
+    calls = _rejects_some_pages(monkeypatch, {5})
+    doc = extract_pdf(path, pages=[5, 4, 1])
+    assert doc.page_numbers == (5, 4, 1)
+    for number, text in zip((5, 4, 1), doc.pages):
         assert f"Body text of page {number + 1}" in text
     assert all(call is None or set(call) <= {1, 4, 5} for call in calls)
 
@@ -210,7 +210,7 @@ def test_the_call_budget_leaves_the_rest_to_recovery(tmp_path, monkeypatch):
     path = _pdf(tmp_path, pages=16)
     calls = _rejects_some_pages(monkeypatch, {0})
     doc = extract_pdf(path)
-    assert len([c for c in calls if c is not None]) == 6  # page 1 (index 1) is left unresolved, read by recovery
+    assert len([c for c in calls if c is not None]) == 6  # breadth first: pages 0 and 1 are left to recovery
     for number in range(16):
         assert f"Body text of page {number + 1}" in doc.pages[number]
 

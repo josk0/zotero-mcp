@@ -24,6 +24,7 @@ old text.
 
 from __future__ import annotations
 
+import collections
 import functools
 import logging
 import os
@@ -946,34 +947,33 @@ def _pages_one_by_one(pdf_inspector, path: str, wanted: list[int] | None):
         numbers = list(wanted) if wanted is not None else list(range(pdf_page_count(path)))
     except ValueError:
         return None
+    unique = sorted(set(numbers))
+    if len(unique) <= 1:
+        return None  # the one page is what failed
     pages: dict[int, object] = {}
     calls = 0
-
-    def read(part: list[int]) -> None:
-        nonlocal calls
-        if len(part) > 1 and calls < _SPLIT_READ_MAX_CALLS:
-            middle = len(part) // 2
-            for half in (part[:middle], part[middle:]):
-                if calls >= _SPLIT_READ_MAX_CALLS:
-                    pages.update((number, _RejectedPage(number)) for number in half)
-                    continue
-                calls += 1
-                try:
-                    parsed = pdf_inspector.extract_pages_markdown(path, pages=half).pages
-                except ValueError:
-                    read(half)
-                    continue
-                if [page.page for page in parsed] != half:
-                    raise ValueError(f"pdf-inspector returned pages {[p.page for p in parsed]} for {half}")
-                pages.update((page.page, page) for page in parsed)
-            return
-        # A single page here failed alone; a longer range is what the budget left unresolved.
-        for number in part:
-            pages[number] = _RejectedPage(number)
-
-    if len(numbers) == 1:
-        return None  # the one page is what failed
-    read(numbers)
+    # Breadth first, so a budget spent on one bad region still leaves the
+    # other halves tried once.
+    middle = len(unique) // 2
+    queue = collections.deque([unique[:middle], unique[middle:]])
+    while queue:
+        part = queue.popleft()
+        if calls >= _SPLIT_READ_MAX_CALLS:
+            pages.update((number, _RejectedPage(number)) for number in part)
+            continue
+        calls += 1
+        try:
+            parsed = pdf_inspector.extract_pages_markdown(path, pages=part).pages
+        except ValueError:
+            if len(part) == 1:
+                pages[part[0]] = _RejectedPage(part[0])
+            else:
+                half = len(part) // 2
+                queue.extend((part[:half], part[half:]))
+            continue
+        if [page.page for page in parsed] != part:
+            raise ValueError(f"pdf-inspector returned pages {[page.page for page in parsed]} for {part}")
+        pages.update((page.page, page) for page in parsed)
     ordered = [pages[number] for number in numbers]
     rejected = sum(isinstance(page, _RejectedPage) for page in ordered)
     if rejected == len(ordered):
