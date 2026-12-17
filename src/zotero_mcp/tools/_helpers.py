@@ -2156,7 +2156,7 @@ def _record_file_on_shell(write_zot, attachment_key, md5_hex, mtime_ms, ctx):
 
     The desktop client does the same after its own WebDAV sync. Without them the
     record looks like an attachment with no file, to a reader and to
-    _find_child_attachment's md5 match. Best effort: the file is on WebDAV
+    _scan_child_attachments' md5 match. Best effort: the file is on WebDAV
     either way.
     """
 
@@ -2361,37 +2361,6 @@ def _file_md5(path):
         return None
 
 
-def _find_child_attachment(write_zot, parent_key, filename=None, file_md5=None):
-    """First child of ``parent_key`` stored as ``filename`` or hashing to ``file_md5``.
-
-    ``filename`` also matches a linked-file child by the last component of its
-    ``path``. Either criterion matching returns the child dict; ``None`` criteria are
-    skipped (a child without an ``md5`` field never matches ``file_md5=None``).
-    Paginates past the API's default page size and ignores trashed children
-    (``deleted`` flag), so a match beyond the first page isn't missed and a
-    trashed attachment doesn't count as "already attached".
-    Non-fatal: errors while listing children count as "no match", so attach
-    flows degrade to re-uploading rather than failing outright.
-    """
-    try:
-        kids = _paginate(write_zot.children, parent_key)
-    except Exception:
-        return None
-    for kid in kids:
-        data = kid.get("data", {}) or {}
-        if data.get("deleted"):
-            continue
-        if filename is not None and data.get("filename") == filename:
-            return kid
-        # A linked-file child has no ``filename`` or ``md5`` in the API's JSON,
-        # only the ``path`` it points at (absolute, or ``attachments:``-relative).
-        if filename is not None and _path_basename(data.get("path")) == filename:
-            return kid
-        if file_md5 is not None and data.get("md5") == file_md5:
-            return kid
-    return None
-
-
 def _path_basename(path):
     """Last component of a Zotero attachment ``path`` (either separator), or None."""
     if not path or not isinstance(path, str):
@@ -2399,9 +2368,156 @@ def _path_basename(path):
     return re.split(r"[\\/]", path)[-1] or None
 
 
-def _attachment_filename_exists(write_zot, parent_key, filename):
-    """True if ``parent_key`` already has a child attachment stored as ``filename``."""
-    return _find_child_attachment(write_zot, parent_key, filename=filename) is not None
+def _local_storage_dir():
+    """Zotero's ``storage`` folder in local mode, else None.
+
+    Building the reader opens no connection; it only resolves the database
+    path, next to which the storage folder lives.
+    """
+    try:
+        reader = get_local_zotero_reader()
+        return reader._get_storage_dir() if reader is not None else None
+    except Exception:
+        return None
+
+
+_STORED_LINK_MODES = ("imported_file", "imported_url")
+_UNSET = object()
+
+
+def _attachment_has_file(child, storage_dir=_UNSET):
+    """Whether an attachment child has its file: True, False, or None if it cannot be told.
+
+    Zotero can keep an attachment item whose file never arrived (a sync that
+    left only the item and an empty storage folder), so a child with the
+    right filename is not proof the file is there.
+
+    A stored file counts as present when the server holds it (``md5`` set,
+    even if this machine has not downloaded it yet) or, in local mode, when
+    it sits in ``storage/<key>/``. The second test matters for libraries
+    that never sync files: Zotero sets ``md5`` only on a file sync, so there
+    every attachment lacks it. A linked file is checked on disk in local
+    mode; elsewhere, and for linked URLs, the answer is None.
+    """
+    data = child.get("data", {}) or {}
+    if storage_dir is _UNSET:
+        storage_dir = _local_storage_dir()
+    mode = data.get("linkMode")
+    if mode == "linked_file" or (mode is None and data.get("path") and not data.get("filename")):
+        path = data.get("path")
+        if storage_dir is None or not isinstance(path, str) or not os.path.isabs(path):
+            return None
+        return os.path.isfile(path)
+    if mode is not None and mode not in _STORED_LINK_MODES:
+        return None
+    if data.get("md5"):
+        return True
+    if storage_dir is None:
+        return False
+    return _stored_file_path(child, storage_dir) is not None
+
+
+def _stored_file_path(child, storage_dir):
+    """Path of a stored attachment's file in ``storage_dir``, or None if absent."""
+    data = child.get("data", {}) or {}
+    key = child.get("key") or data.get("key")
+    filename = data.get("filename")
+    if not (storage_dir and key and filename):
+        return None
+    path = os.path.join(str(storage_dir), key, filename)
+    return path if os.path.isfile(path) else None
+
+
+class _ChildAttachmentScan:
+    """What a parent's children say about attaching one more file.
+
+    ``match`` is a child that already holds the file (same content, or the
+    same name with nothing showing the content differs); None means attach.
+    ``empty`` lists same-name children with no file behind them and
+    ``differing`` same-name children holding other content: the caller
+    attaches anyway and names them, so they can be cleaned up by hand.
+    """
+
+    def __init__(self):
+        self.match = None
+        self.empty = []
+        self.differing = []
+
+    def notes(self):
+        """Sentences naming the same-name children the upload went past."""
+        out = []
+        for kid in self.empty:
+            out.append(
+                f"An attachment with the same name (key `{_child_key(kid)}`) has no file; "
+                "it was left in place."
+            )
+        for kid in self.differing:
+            out.append(
+                f"An attachment with the same name but different content "
+                f"(key `{_child_key(kid)}`) was kept."
+            )
+        return " ".join(out)
+
+
+def _child_key(child):
+    return child.get("key") or (child.get("data", {}) or {}).get("key")
+
+
+def _scan_child_attachments(write_zot, parent_key, filename=None, file_md5=None, linked_path=None):
+    """Find whether ``parent_key`` already has the file about to be attached.
+
+    A child matches by content (``md5`` equal to ``file_md5``) or by name
+    (its ``filename``, or for a linked child the last part of its ``path``).
+    A name match counts only if the child's file can be there
+    (``_attachment_has_file`` not False) and, where both hashes are known,
+    has the same content. ``linked_path`` is for creating a link: a linked
+    child with an absolute path then matches only if it points at that same
+    file. A content match wins over an earlier name match.
+
+    Paginates past the API's default page size and ignores trashed children.
+    Errors while listing children give an empty scan, so attach flows fall
+    back to uploading rather than failing.
+    """
+    scan = _ChildAttachmentScan()
+    try:
+        kids = _paginate(write_zot.children, parent_key)
+    except Exception:
+        return scan
+    storage_dir = _local_storage_dir()
+    name_match = None
+    for kid in kids:
+        data = kid.get("data", {}) or {}
+        if data.get("deleted"):
+            continue
+        if file_md5 is not None and data.get("md5") == file_md5:
+            scan.match = kid
+            return scan
+        if filename is None or name_match is not None:
+            continue
+        # A linked-file child has no ``filename`` or ``md5`` in the API's JSON,
+        # only the ``path`` it points at (absolute, or ``attachments:``-relative).
+        path = data.get("path")
+        linked = data.get("filename") is None and _path_basename(path) == filename
+        if data.get("filename") != filename and not linked:
+            continue
+        if linked and linked_path is not None and isinstance(path, str) and os.path.isabs(path):
+            if os.path.realpath(path) == os.path.realpath(linked_path):
+                name_match = kid
+            continue
+        has_file = _attachment_has_file(kid, storage_dir)
+        if has_file is False:
+            scan.empty.append(kid)
+            continue
+        stored_md5 = data.get("md5")
+        if not stored_md5 and file_md5 is not None:
+            stored_path = _stored_file_path(kid, storage_dir)
+            stored_md5 = _file_md5(stored_path) if stored_path else None
+        if file_md5 is not None and stored_md5 and stored_md5 != file_md5:
+            scan.differing.append(kid)
+            continue
+        name_match = kid
+    scan.match = name_match
+    return scan
 
 
 def _attach_pdf_linked_url(write_zot, pdf_url, parent_key, ctx):

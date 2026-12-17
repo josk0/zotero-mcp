@@ -5042,14 +5042,20 @@ def add_from_file(
             return result_msg + "\n\nFile NOT attached (if_exists='skip')."
 
         # Attach the file. When reusing an existing item, skip the upload if
-        # an attachment with the same filename is already there — re-running
-        # the command must converge, not accumulate duplicate attachments.
+        # the item already holds this file — re-running the command must
+        # converge, not accumulate duplicate attachments. A same-name child
+        # with no file, or with other content, does not hold it.
         try:
             display_name = os.path.basename(file_path)
+            shell_notes = ""
             with zotero_api_lock():
-                if item_reused and _helpers._attachment_filename_exists(
-                    write_zot, parent_key, display_name
-                ):
+                if item_reused:
+                    scan = _helpers._scan_child_attachments(
+                        write_zot, parent_key,
+                        filename=display_name, file_md5=_helpers._file_md5(file_path),
+                    )
+                    shell_notes = scan.notes()
+                if item_reused and scan.match is not None:
                     return (
                         f"{result_msg}\n"
                         f"Attachment already present: {display_name} (not re-uploaded)\n\n"
@@ -5080,6 +5086,8 @@ def add_from_file(
                 if attach_ok
                 else f"Item created but file attachment FAILED: {webdav_suffix}"
             )
+            if shell_notes:
+                attach_info += f"\n{shell_notes}"
         except ZoteroApiBusyError:
             raise
         except Exception as e:
@@ -5104,16 +5112,19 @@ def _upload_attachment(write_zot, item_key, display_name, filepath, ctx):
     """Dedupe-checked upload of ``filepath`` onto ``item_key``.
 
     Returns the user-facing markdown message. Idempotent: if the item
-    already has a child attachment stored under ``display_name`` or with
-    identical content (MD5), nothing is uploaded.
+    already holds this file, under ``display_name`` or with identical
+    content (MD5), nothing is uploaded. A same-name attachment with no file
+    behind it, or with other content, does not count; the message names it.
     """
     file_md5 = _helpers._file_md5(filepath)
-    existing = _helpers._find_child_attachment(
+    scan = _helpers._scan_child_attachments(
         write_zot,
         item_key,
         filename=display_name,
         file_md5=file_md5,
     )
+    existing = scan.match
+    notes = f" {scan.notes()}" if scan.notes() else ""
     if existing is not None:
         data = existing.get("data", {}) or {}
         existing_key = existing.get("key") or data.get("key")
@@ -5121,16 +5132,10 @@ def _upload_attachment(write_zot, item_key, display_name, filepath, ctx):
         # A linked child has no filename, only the path it points at.
         existing_name = data.get("filename") or _helpers._path_basename(data.get("path"))
         if existing_name == display_name:
-            msg = (
+            return (
                 f"Attachment already present on `{item_key}`: {display_name}"
                 f"{key_note} — not re-uploaded."
             )
-            if file_md5 and data.get("md5") and data["md5"] != file_md5:
-                msg += (
-                    " Note: the local file's content differs from the stored "
-                    "copy — delete the existing attachment first to replace it."
-                )
-            return msg
         return (
             f"Identical file (same MD5) already attached to `{item_key}` as "
             f"'{existing_name}'{key_note} — '{display_name}' not re-uploaded."
@@ -5157,7 +5162,7 @@ def _upload_attachment(write_zot, item_key, display_name, filepath, ctx):
         m = re.search(r"\bas ([A-Z0-9]{8})\.zip\b", webdav_suffix)
         key_note = f" (key `{m.group(1)}`)" if m else ""
         return (
-            f"File attached to `{item_key}`: {display_name}{key_note}{webdav_suffix}\n\n"
+            f"File attached to `{item_key}`: {display_name}{key_note}{webdav_suffix}{notes}\n\n"
             "_Note: To include this item in semantic search, run "
             "zotero_update_search_database._"
         )
@@ -5175,7 +5180,7 @@ def _upload_attachment(write_zot, item_key, display_name, filepath, ctx):
         )
     key_note = f" (key `{attachment_key}`)" if attachment_key else ""
     return (
-        f"File attached to `{item_key}`: {display_name}{key_note}{suffix}\n\n"
+        f"File attached to `{item_key}`: {display_name}{key_note}{suffix}{notes}\n\n"
         "_Note: To include this item in semantic search, run "
         "zotero_update_search_database._"
     )
@@ -5189,10 +5194,11 @@ def _attach_linked_file(write_zot, item_key, display_name, file_path, ctx):
     the local API so no bytes are uploaded and no cloud quota is consumed.
     """
     # Dedupe on the real file name: a filename override only sets the title,
-    # so comparing the override would never match on a re-run.
-    existing = _helpers._find_child_attachment(
-        write_zot, item_key, filename=os.path.basename(file_path)
-    )
+    # so comparing the override would never match on a re-run. A linked child
+    # with an absolute path matches only if it points at this same file.
+    existing = _helpers._scan_child_attachments(
+        write_zot, item_key, filename=os.path.basename(file_path), linked_path=file_path
+    ).match
     if existing is not None:
         data = existing.get("data", {}) or {}
         existing_key = existing.get("key") or data.get("key")
