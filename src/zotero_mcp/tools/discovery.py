@@ -291,6 +291,7 @@ def _item_has_pdf(
         return (
             edata.get("itemType") == "attachment"
             and edata.get("contentType") == "application/pdf"
+            and not edata.get("deleted")
             and _helpers._attachment_has_file(entry, storage_dir) is not False
         )
 

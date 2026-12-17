@@ -322,3 +322,114 @@ class TestCoverageIgnoresEmptyShells:
         monkeypatch.setattr("zotero_mcp.client.get_zotero_client", lambda: zot)
         out = discovery.library_coverage(ctx=DummyContext())
         assert "Missing PDF: 1" in out
+
+
+# ---------------------------------------------------------------------------
+# Review round 1
+# ---------------------------------------------------------------------------
+
+
+class TestReviewRoundOne:
+    def test_basename_strips_zotero_path_prefixes(self):
+        assert _helpers._path_basename("attachments:a.pdf") == "a.pdf"
+        assert _helpers._path_basename("storage:a.pdf") == "a.pdf"
+        assert _helpers._path_basename("attachments:sub/a.pdf") == "a.pdf"
+
+    def test_relink_dedupes_against_an_attachments_relative_child(
+        self, tmp_path, remote, monkeypatch, dummy_ctx
+    ):
+        pdf = tmp_path / "smith-2020.pdf"
+        pdf.write_bytes(b"%PDF")
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_linked("LINK0001", "attachments:smith-2020.pdf")]
+        _patch_write_client(monkeypatch, fake)
+
+        result = server.attach_file(
+            item_key="ITEM1", file_path=str(pdf), link_mode="linked", ctx=dummy_ctx
+        )
+
+        assert fake.created == [] and "LINK0001" in result
+
+    def test_explicit_linked_child_with_a_filename_is_matched_by_path(
+        self, tmp_path, remote, monkeypatch, dummy_ctx
+    ):
+        pdf = tmp_path / "new" / "smith-2020.pdf"
+        pdf.parent.mkdir()
+        pdf.write_bytes(b"%PDF")
+        child = _linked("LINK0001", str(tmp_path / "old" / "smith-2020.pdf"))
+        child["data"]["filename"] = "smith-2020.pdf"
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [child]
+        _patch_write_client(monkeypatch, fake)
+
+        server.attach_file(item_key="ITEM1", file_path=str(pdf), link_mode="linked", ctx=dummy_ctx)
+
+        assert len(fake.created) == 1
+
+    def test_broken_link_that_normalises_to_the_new_path_does_not_block(
+        self, tmp_path, remote, monkeypatch, dummy_ctx
+    ):
+        pdf = tmp_path / "smith-2020.pdf"
+        pdf.write_bytes(b"%PDF")
+        broken = str(tmp_path / "missing" / ".." / "smith-2020.pdf")  # tmp/missing does not exist
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_linked("LINK0001", broken)]
+        _patch_write_client(monkeypatch, fake)
+
+        server.attach_file(item_key="ITEM1", file_path=str(pdf), link_mode="linked", ctx=dummy_ctx)
+
+        assert len(fake.created) == 1
+
+    def test_md5_match_wins_over_an_earlier_name_only_match(self, remote):
+        zot = FakeZotero()
+        linked = _linked("LINK0001", "/elsewhere/paper.pdf")  # unverifiable: a name-only match
+        same = _stored("ATT00002", "copy.pdf", md5="def456")
+        zot._children["ITEM1"] = [linked, same]
+        scan = _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf", file_md5="def456")
+        assert scan.match is same
+
+    def test_local_disk_content_wins_over_a_stale_md5(self, tmp_path, storage, monkeypatch, dummy_ctx):
+        content = b"%PDF-1.4 current"
+        pdf = tmp_path / "a.pdf"
+        pdf.write_bytes(content)
+        (storage / "ATT00001").mkdir()
+        (storage / "ATT00001" / "a.pdf").write_bytes(content)
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_stored("ATT00001", "a.pdf", md5=_md5(b"%PDF-1.4 stale"))]
+        _patch_write_client(monkeypatch, fake)
+
+        result = server.attach_file(item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx)
+
+        assert fake.attachments == [] and "already present" in result
+
+    def test_stored_path_rejects_path_components(self, storage):
+        (storage / "ATT00001").mkdir()
+        (storage / "secret.pdf").write_bytes(b"x")
+        assert _helpers._stored_file_path(_stored("ATT00001", "../secret.pdf"), storage) is None
+        assert _helpers._stored_file_path(_stored("..", "secret.pdf"), storage) is None
+
+    def test_add_from_file_names_the_attachment_matched_by_content(self, tmp_path, remote, monkeypatch):
+        content = b"%PDF-1.4 real"
+        pdf = tmp_path / "paper.pdf"
+        pdf.write_bytes(content)
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_stored("ATT00001", "Other name.pdf", md5=_md5(content))]
+
+        result = _drive_add_from_file(monkeypatch, fake, pdf)
+
+        assert fake.attachments == []
+        assert "Other name.pdf" in result and "ATT00001" in result
+
+    def test_coverage_ignores_a_trashed_pdf(self, remote):
+        child = _stored("ATT00001", "a.pdf", md5="abc")
+        child["data"]["deleted"] = 1
+        assert discovery._item_has_pdf({"PAR00001": [child]}, _parent("PAR00001")) is False
+
+    def test_storage_lookup_failure_is_logged(self, monkeypatch, caplog):
+        def boom():
+            raise RuntimeError("no db")
+
+        monkeypatch.setattr(_helpers, "get_local_zotero_reader", boom)
+        with caplog.at_level("WARNING"):
+            assert _helpers._local_storage_dir() is None
+        assert "storage" in caplog.text.lower()

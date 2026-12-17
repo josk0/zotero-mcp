@@ -610,10 +610,12 @@ class TestAttachFileLinked:
         assert "already present" in result and "LINK0001" in result
 
     def test_rerun_dedupes_against_a_linked_child_as_the_api_returns_it(
-        self, monkeypatch, dummy_ctx
+        self, tmp_path, monkeypatch, dummy_ctx
     ):
         # Zotero's JSON for a linked_file attachment carries `path` and no
         # `filename`/`md5`, so the dedupe has to recognise it by its path.
+        pdf = tmp_path / "smith-2020.pdf"
+        pdf.write_bytes(b"%PDF")
         fake = FakeZoteroForAttach()
         fake._children["ITEM1"] = [
             {
@@ -622,16 +624,15 @@ class TestAttachFileLinked:
                     "itemType": "attachment",
                     "linkMode": "linked_file",
                     "title": "Smith 2020.pdf",
-                    "path": "/Users/test/smith-2020.pdf",
+                    "path": str(pdf),
                 },
             }
         ]
         _patch_write_client(monkeypatch, fake)
-        _patch_path_valid(monkeypatch)
 
         result = server.attach_file(
             item_key="ITEM1",
-            file_path="/Users/test/smith-2020.pdf",
+            file_path=str(pdf),
             link_mode="linked",
             ctx=dummy_ctx,
         )

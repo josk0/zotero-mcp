@@ -5,6 +5,7 @@ import copy
 import hashlib
 import html as _html
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -49,6 +50,8 @@ from zotero_mcp.identifiers import (
 )
 from zotero_mcp.local_db import get_local_zotero_reader, note_local_write
 from zotero_mcp.utils import _paginate
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -2362,9 +2365,14 @@ def _file_md5(path):
 
 
 def _path_basename(path):
-    """Last component of a Zotero attachment ``path`` (either separator), or None."""
+    """Last component of a Zotero attachment ``path`` (either separator), or None.
+
+    Zotero's ``attachments:`` (relative to the linked-file base folder) and
+    ``storage:`` prefixes are not part of the name.
+    """
     if not path or not isinstance(path, str):
         return None
+    path = re.sub(r"^(attachments|storage):", "", path)
     return re.split(r"[\\/]", path)[-1] or None
 
 
@@ -2377,7 +2385,10 @@ def _local_storage_dir():
     try:
         reader = get_local_zotero_reader()
         return reader._get_storage_dir() if reader is not None else None
-    except Exception:
+    except Exception as e:
+        # Not fatal, but attachment checks then rely on md5 alone, which a
+        # library that never syncs files lacks: say so rather than guess.
+        logger.warning("Could not locate Zotero's storage folder: %s", e)
         return None
 
 
@@ -2403,7 +2414,7 @@ def _attachment_has_file(child, storage_dir=_UNSET):
     if storage_dir is _UNSET:
         storage_dir = _local_storage_dir()
     mode = data.get("linkMode")
-    if mode == "linked_file" or (mode is None and data.get("path") and not data.get("filename")):
+    if _is_linked_file(data):
         path = data.get("path")
         if storage_dir is None or not isinstance(path, str) or not os.path.isabs(path):
             return None
@@ -2417,12 +2428,35 @@ def _attachment_has_file(child, storage_dir=_UNSET):
     return _stored_file_path(child, storage_dir) is not None
 
 
+def _is_linked_file(data):
+    """Whether attachment ``data`` is a linked file: by ``linkMode``, else by shape."""
+    mode = data.get("linkMode")
+    if mode is not None:
+        return mode == "linked_file"
+    path = data.get("path")
+    return bool(path) and not data.get("filename") and not str(path).startswith("storage:")
+
+
+def _plain_name(name):
+    """True if ``name`` is a single path component (no separator, not . or ..)."""
+    return (
+        isinstance(name, str)
+        and name not in ("", ".", "..")
+        and not re.search(r"[\\/]", name)
+    )
+
+
 def _stored_file_path(child, storage_dir):
-    """Path of a stored attachment's file in ``storage_dir``, or None if absent."""
+    """Path of a stored attachment's file in ``storage_dir``, or None if absent.
+
+    The key and filename come from library data, which a shared group can
+    write, so both must be plain names: nothing outside the storage folder
+    is ever looked at.
+    """
     data = child.get("data", {}) or {}
     key = child.get("key") or data.get("key")
     filename = data.get("filename")
-    if not (storage_dir and key and filename):
+    if not (storage_dir and _plain_name(key) and _plain_name(filename)):
         return None
     path = os.path.join(str(storage_dir), key, filename)
     return path if os.path.isfile(path) else None
@@ -2494,24 +2528,34 @@ def _scan_child_attachments(write_zot, parent_key, filename=None, file_md5=None,
             return scan
         if filename is None or name_match is not None:
             continue
-        # A linked-file child has no ``filename`` or ``md5`` in the API's JSON,
-        # only the ``path`` it points at (absolute, or ``attachments:``-relative).
+        # A linked-file child is named by the ``path`` it points at (absolute,
+        # or ``attachments:``-relative); the API's JSON gives it no
+        # ``filename`` or ``md5``.
         path = data.get("path")
-        linked = data.get("filename") is None and _path_basename(path) == filename
-        if data.get("filename") != filename and not linked:
+        linked = _is_linked_file(data)
+        name = _path_basename(path) if linked else data.get("filename")
+        if name != filename:
             continue
         if linked and linked_path is not None and isinstance(path, str) and os.path.isabs(path):
-            if os.path.realpath(path) == os.path.realpath(linked_path):
-                name_match = kid
+            # samefile, not realpath: a broken link can normalise to the new
+            # path's text without pointing at anything.
+            try:
+                if os.path.samefile(path, linked_path):
+                    name_match = kid
+            except OSError:
+                pass
             continue
         has_file = _attachment_has_file(kid, storage_dir)
         if has_file is False:
             scan.empty.append(kid)
             continue
+        # The file on disk, when there is one, beats a recorded md5 that a
+        # replaced or half-synced file can leave stale.
         stored_md5 = data.get("md5")
-        if not stored_md5 and file_md5 is not None:
+        if file_md5 is not None:
             stored_path = _stored_file_path(kid, storage_dir)
-            stored_md5 = _file_md5(stored_path) if stored_path else None
+            if stored_path:
+                stored_md5 = _file_md5(stored_path) or stored_md5
         if file_md5 is not None and stored_md5 and stored_md5 != file_md5:
             scan.differing.append(kid)
             continue

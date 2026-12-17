@@ -5048,17 +5048,26 @@ def add_from_file(
         try:
             display_name = os.path.basename(file_path)
             shell_notes = ""
+            match = None
+            # Hashed before taking the lock: a large PDF must not hold up
+            # every other tool.
+            file_md5 = _helpers._file_md5(file_path) if item_reused else None
             with zotero_api_lock():
                 if item_reused:
                     scan = _helpers._scan_child_attachments(
-                        write_zot, parent_key,
-                        filename=display_name, file_md5=_helpers._file_md5(file_path),
+                        write_zot, parent_key, filename=display_name, file_md5=file_md5,
                     )
-                    shell_notes = scan.notes()
-                if item_reused and scan.match is not None:
+                    match, shell_notes = scan.match, scan.notes()
+                if match is not None:
+                    mdata = match.get("data", {}) or {}
+                    match_name = (
+                        mdata.get("filename") or _helpers._path_basename(mdata.get("path")) or display_name
+                    )
+                    match_key = match.get("key") or mdata.get("key")
+                    key_note = f" (key `{match_key}`)" if match_key else ""
                     return (
                         f"{result_msg}\n"
-                        f"Attachment already present: {display_name} (not re-uploaded)\n\n"
+                        f"Attachment already present: {match_name}{key_note} (not re-uploaded)\n\n"
                         "_Note: To include this item in semantic search, run "
                         "zotero_update_search_database._"
                     )
