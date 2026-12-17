@@ -326,11 +326,11 @@ class TestCoverageIgnoresEmptyShells:
 
 
 # ---------------------------------------------------------------------------
-# Review round 1
+# Linked paths, names and inputs from library data
 # ---------------------------------------------------------------------------
 
 
-class TestReviewRoundOne:
+class TestLinkedPathsAndNames:
     def test_basename_strips_zotero_path_prefixes(self):
         assert _helpers._path_basename("attachments:a.pdf") == "a.pdf"
         assert _helpers._path_basename("storage:a.pdf") == "a.pdf"
@@ -423,11 +423,11 @@ class TestReviewRoundOne:
 
 
 # ---------------------------------------------------------------------------
-# Review round 2
+# Convergence, row shapes and unsafe input
 # ---------------------------------------------------------------------------
 
 
-class TestReviewRoundTwo:
+class TestConvergenceAndRowShapes:
     def test_rerun_after_bypassing_a_shell_converges(self, tmp_path, remote, monkeypatch, dummy_ctx):
         content = b"%PDF-1.4 real"
         pdf = tmp_path / "a.pdf"

@@ -278,10 +278,7 @@ def _item_has_pdf(
     error-tolerant behaviour. A PDF attachment whose file is known to be
     missing (``_helpers._attachment_has_file`` False) does not count, so the
     item shows up as needing one. Pass ``storage_dir`` to look it up once
-    per scan rather than once per item. The SQLite backend's rows carry no
-    ``md5``, so in local mode a file the server holds but this machine has
-    not downloaded yet ("download files as needed") reads as missing; an
-    attach then still finds it through the API's ``md5`` and skips.
+    per scan rather than once per item.
     """
     if storage_dir is _helpers._UNSET:
         storage_dir = _helpers._local_storage_dir()
