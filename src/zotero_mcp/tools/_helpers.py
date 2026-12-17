@@ -2418,7 +2418,10 @@ def _attachment_has_file(child, storage_dir=_UNSET):
         path = data.get("path")
         if storage_dir is None or not isinstance(path, str) or not os.path.isabs(path):
             return None
-        return os.path.isfile(path)
+        try:
+            return os.path.isfile(path)
+        except ValueError:  # NUL in the path
+            return False
     if mode is not None and mode not in _STORED_LINK_MODES:
         return None
     if data.get("md5"):
@@ -2438,12 +2441,35 @@ def _is_linked_file(data):
 
 
 def _plain_name(name):
-    """True if ``name`` is a single path component (no separator, not . or ..)."""
+    """True if ``name`` is a single path component.
+
+    Not empty, ``.`` or ``..``; no separator, NUL or drive prefix (on
+    Windows ``os.path.join`` would let ``C:x`` escape the folder).
+    """
     return (
         isinstance(name, str)
         and name not in ("", ".", "..")
+        and "\x00" not in name
         and not re.search(r"[\\/]", name)
+        and not os.path.splitdrive(name)[0]
     )
+
+
+def _attachment_name(data):
+    """The file name an attachment child goes by.
+
+    A linked file is named by the ``path`` it points at (its ``filename``,
+    if any, is not what is on disk); a stored file by ``filename``, else by
+    its ``storage:`` path.
+    """
+    if _is_linked_file(data):
+        return _path_basename(data.get("path"))
+    if data.get("filename"):
+        return data["filename"]
+    path = data.get("path")
+    if isinstance(path, str) and path.startswith("storage:"):
+        return _path_basename(path)
+    return None
 
 
 def _stored_file_path(child, storage_dir):
@@ -2455,7 +2481,7 @@ def _stored_file_path(child, storage_dir):
     """
     data = child.get("data", {}) or {}
     key = child.get("key") or data.get("key")
-    filename = data.get("filename")
+    filename = _attachment_name(data)
     if not (storage_dir and _plain_name(key) and _plain_name(filename)):
         return None
     path = os.path.join(str(storage_dir), key, filename)
@@ -2466,30 +2492,22 @@ class _ChildAttachmentScan:
     """What a parent's children say about attaching one more file.
 
     ``match`` is a child that already holds the file (same content, or the
-    same name with nothing showing the content differs); None means attach.
-    ``empty`` lists same-name children with no file behind them and
-    ``differing`` same-name children holding other content: the caller
-    attaches anyway and names them, so they can be cleaned up by hand.
+    same name with its file there); None means attach. ``empty`` lists
+    same-name children with no file behind them: the caller attaches anyway
+    and names them, so they can be cleaned up by hand.
     """
 
     def __init__(self):
         self.match = None
         self.empty = []
-        self.differing = []
 
     def notes(self):
         """Sentences naming the same-name children the upload went past."""
         out = []
         for kid in self.empty:
-            out.append(
-                f"An attachment with the same name (key `{_child_key(kid)}`) has no file; "
-                "it was left in place."
-            )
-        for kid in self.differing:
-            out.append(
-                f"An attachment with the same name but different content "
-                f"(key `{_child_key(kid)}`) was kept."
-            )
+            key = _child_key(kid)
+            key_note = f" (key `{key}`)" if key else ""
+            out.append(f"An attachment with the same name{key_note} has no file; it was left in place.")
         return " ".join(out)
 
 
@@ -2501,12 +2519,13 @@ def _scan_child_attachments(write_zot, parent_key, filename=None, file_md5=None,
     """Find whether ``parent_key`` already has the file about to be attached.
 
     A child matches by content (``md5`` equal to ``file_md5``) or by name
-    (its ``filename``, or for a linked child the last part of its ``path``).
-    A name match counts only if the child's file can be there
-    (``_attachment_has_file`` not False) and, where both hashes are known,
-    has the same content. ``linked_path`` is for creating a link: a linked
-    child with an absolute path then matches only if it points at that same
-    file. A content match wins over an earlier name match.
+    (``_attachment_name``). A name match counts only if the child's file can
+    be there (``_attachment_has_file`` not False); one with other content
+    still counts, since a re-downloaded PDF rarely hashes the same
+    (publishers stamp each download) and uploading on every mismatch would
+    pile up copies. ``linked_path`` is for creating a link: a linked child
+    with an absolute path then matches only if it is that same file. A
+    content match wins over an earlier name match.
 
     Paginates past the API's default page size and ignores trashed children.
     Errors while listing children give an empty scan, so attach flows fall
@@ -2533,8 +2552,7 @@ def _scan_child_attachments(write_zot, parent_key, filename=None, file_md5=None,
         # ``filename`` or ``md5``.
         path = data.get("path")
         linked = _is_linked_file(data)
-        name = _path_basename(path) if linked else data.get("filename")
-        if name != filename:
+        if _attachment_name(data) != filename:
             continue
         if linked and linked_path is not None and isinstance(path, str) and os.path.isabs(path):
             # samefile, not realpath: a broken link can normalise to the new
@@ -2542,22 +2560,11 @@ def _scan_child_attachments(write_zot, parent_key, filename=None, file_md5=None,
             try:
                 if os.path.samefile(path, linked_path):
                     name_match = kid
-            except OSError:
+            except (OSError, ValueError):  # missing target; NUL in the path
                 pass
             continue
-        has_file = _attachment_has_file(kid, storage_dir)
-        if has_file is False:
+        if _attachment_has_file(kid, storage_dir) is False:
             scan.empty.append(kid)
-            continue
-        # The file on disk, when there is one, beats a recorded md5 that a
-        # replaced or half-synced file can leave stale.
-        stored_md5 = data.get("md5")
-        if file_md5 is not None:
-            stored_path = _stored_file_path(kid, storage_dir)
-            if stored_path:
-                stored_md5 = _file_md5(stored_path) or stored_md5
-        if file_md5 is not None and stored_md5 and stored_md5 != file_md5:
-            scan.differing.append(kid)
             continue
         name_match = kid
     scan.match = name_match

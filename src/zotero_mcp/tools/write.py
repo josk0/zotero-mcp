@@ -5060,9 +5060,7 @@ def add_from_file(
                     match, shell_notes = scan.match, scan.notes()
                 if match is not None:
                     mdata = match.get("data", {}) or {}
-                    match_name = (
-                        mdata.get("filename") or _helpers._path_basename(mdata.get("path")) or display_name
-                    )
+                    match_name = _helpers._attachment_name(mdata) or display_name
                     match_key = match.get("key") or mdata.get("key")
                     key_note = f" (key `{match_key}`)" if match_key else ""
                     return (
@@ -5095,7 +5093,7 @@ def add_from_file(
                 if attach_ok
                 else f"Item created but file attachment FAILED: {webdav_suffix}"
             )
-            if shell_notes:
+            if shell_notes and attach_ok:
                 attach_info += f"\n{shell_notes}"
         except ZoteroApiBusyError:
             raise
@@ -5123,7 +5121,7 @@ def _upload_attachment(write_zot, item_key, display_name, filepath, ctx):
     Returns the user-facing markdown message. Idempotent: if the item
     already holds this file, under ``display_name`` or with identical
     content (MD5), nothing is uploaded. A same-name attachment with no file
-    behind it, or with other content, does not count; the message names it.
+    behind it does not count; the message names it.
     """
     file_md5 = _helpers._file_md5(filepath)
     scan = _helpers._scan_child_attachments(
@@ -5138,13 +5136,18 @@ def _upload_attachment(write_zot, item_key, display_name, filepath, ctx):
         data = existing.get("data", {}) or {}
         existing_key = existing.get("key") or data.get("key")
         key_note = f" (key `{existing_key}`)" if existing_key else ""
-        # A linked child has no filename, only the path it points at.
-        existing_name = data.get("filename") or _helpers._path_basename(data.get("path"))
+        existing_name = _helpers._attachment_name(data)
         if existing_name == display_name:
-            return (
+            msg = (
                 f"Attachment already present on `{item_key}`: {display_name}"
                 f"{key_note} — not re-uploaded."
             )
+            if file_md5 and data.get("md5") and data["md5"] != file_md5:
+                msg += (
+                    " Note: the local file's content differs from the stored "
+                    "copy — delete the existing attachment first to replace it."
+                )
+            return msg
         return (
             f"Identical file (same MD5) already attached to `{item_key}` as "
             f"'{existing_name}'{key_note} — '{display_name}' not re-uploaded."

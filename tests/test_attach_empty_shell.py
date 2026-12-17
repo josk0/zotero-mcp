@@ -144,9 +144,11 @@ class TestAttachFileOverEmptyShell:
         assert fake.attachments == []
         assert "already present" in result and "ATT00001" in result
 
-    def test_same_name_other_content_uploads_and_keeps_the_old_one(
+    def test_same_name_other_content_skips_with_a_note(
         self, tmp_path, remote, monkeypatch, dummy_ctx
     ):
+        # Publishers stamp each download, so a re-fetched PDF rarely hashes
+        # the same: uploading on a content mismatch would add a copy per run.
         pdf = tmp_path / "smith-2020.pdf"
         pdf.write_bytes(b"%PDF-1.4 corrected")
         fake = FakeZoteroForAttach()
@@ -155,9 +157,8 @@ class TestAttachFileOverEmptyShell:
 
         result = server.attach_file(item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx)
 
-        assert len(fake.attachments) == 1
-        assert "File attached" in result
-        assert "OLDATT01" in result and "different content" in result
+        assert fake.attachments == []
+        assert "OLDATT01" in result and "content differs" in result
 
     def test_local_unsynced_file_on_disk_still_dedupes(
         self, tmp_path, storage, monkeypatch, dummy_ctx
@@ -176,7 +177,7 @@ class TestAttachFileOverEmptyShell:
         assert fake.attachments == []
         assert "already present" in result
 
-    def test_local_unsynced_file_with_other_content_uploads(
+    def test_local_unsynced_file_with_other_content_skips(
         self, tmp_path, storage, monkeypatch, dummy_ctx
     ):
         pdf = tmp_path / "a.pdf"
@@ -189,8 +190,8 @@ class TestAttachFileOverEmptyShell:
 
         result = server.attach_file(item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx)
 
-        assert len(fake.attachments) == 1
-        assert "ATT00001" in result and "different content" in result
+        assert fake.attachments == []
+        assert "ATT00001" in result and "already present" in result
 
 
 class TestAttachLinkedFile:
@@ -388,20 +389,6 @@ class TestReviewRoundOne:
         scan = _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf", file_md5="def456")
         assert scan.match is same
 
-    def test_local_disk_content_wins_over_a_stale_md5(self, tmp_path, storage, monkeypatch, dummy_ctx):
-        content = b"%PDF-1.4 current"
-        pdf = tmp_path / "a.pdf"
-        pdf.write_bytes(content)
-        (storage / "ATT00001").mkdir()
-        (storage / "ATT00001" / "a.pdf").write_bytes(content)
-        fake = FakeZoteroForAttach()
-        fake._children["ITEM1"] = [_stored("ATT00001", "a.pdf", md5=_md5(b"%PDF-1.4 stale"))]
-        _patch_write_client(monkeypatch, fake)
-
-        result = server.attach_file(item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx)
-
-        assert fake.attachments == [] and "already present" in result
-
     def test_stored_path_rejects_path_components(self, storage):
         (storage / "ATT00001").mkdir()
         (storage / "secret.pdf").write_bytes(b"x")
@@ -433,3 +420,124 @@ class TestReviewRoundOne:
         with caplog.at_level("WARNING"):
             assert _helpers._local_storage_dir() is None
         assert "storage" in caplog.text.lower()
+
+
+# ---------------------------------------------------------------------------
+# Review round 2
+# ---------------------------------------------------------------------------
+
+
+class TestReviewRoundTwo:
+    def test_rerun_after_bypassing_a_shell_converges(self, tmp_path, remote, monkeypatch, dummy_ctx):
+        content = b"%PDF-1.4 real"
+        pdf = tmp_path / "a.pdf"
+        pdf.write_bytes(content)
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_stored("SHELL001", "a.pdf"), _stored("ATT00001", "a.pdf", md5=_md5(content))]
+        _patch_write_client(monkeypatch, fake)
+
+        result = server.attach_file(item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx)
+
+        assert fake.attachments == []
+        assert "ATT00001" in result
+
+    def test_storage_prefixed_path_without_filename_is_a_stored_file(self, storage):
+        (storage / "ATT00001").mkdir()
+        (storage / "ATT00001" / "a.pdf").write_bytes(b"%PDF")
+        child = {"key": "ATT00001", "data": {"itemType": "attachment", "path": "storage:a.pdf"}}
+        assert _helpers._attachment_has_file(child) is True
+
+    def test_upload_matching_a_linked_child_that_has_a_filename_names_it(
+        self, tmp_path, remote, monkeypatch, dummy_ctx
+    ):
+        pdf = tmp_path / "a.pdf"
+        pdf.write_bytes(b"%PDF")
+        child = _linked("LINK0001", "/elsewhere/a.pdf")
+        child["data"]["filename"] = "Title.pdf"
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [child]
+        _patch_write_client(monkeypatch, fake)
+
+        result = server.attach_file(item_key="ITEM1", file_path=str(pdf), ctx=dummy_ctx)
+
+        assert "Attachment already present" in result and "LINK0001" in result
+
+    def test_local_linked_file_with_existing_target_has_file(self, storage, tmp_path):
+        target = tmp_path / "a.pdf"
+        target.write_bytes(b"%PDF")
+        assert _helpers._attachment_has_file(_linked("LINK0001", str(target))) is True
+
+    def test_relative_linked_file_cannot_be_told(self, storage):
+        assert _helpers._attachment_has_file(_linked("LINK0001", "attachments:a.pdf")) is None
+
+    def test_linked_url_cannot_be_told(self, storage):
+        child = {"key": "URL00001", "data": {"itemType": "attachment", "linkMode": "linked_url",
+                                             "contentType": "application/pdf"}}
+        assert _helpers._attachment_has_file(child) is None
+
+    def test_null_byte_in_a_linked_path_does_not_raise(self, tmp_path, remote, monkeypatch, dummy_ctx):
+        pdf = tmp_path / "a.pdf"
+        pdf.write_bytes(b"%PDF")
+        fake = FakeZoteroForAttach()
+        fake._children["ITEM1"] = [_linked("LINK0001", str(tmp_path / "x\x00" / "a.pdf"))]
+        _patch_write_client(monkeypatch, fake)
+
+        server.attach_file(item_key="ITEM1", file_path=str(pdf), link_mode="linked", ctx=dummy_ctx)
+
+        assert len(fake.created) == 1
+
+    @pytest.mark.parametrize("name", ["a.pdf\x00", "C:secret.pdf", "..\\secret.pdf", ".", ""])
+    def test_stored_path_rejects_unsafe_names(self, storage, name):
+        assert _helpers._stored_file_path(_stored("ATT00001", name), storage) is None
+
+    def test_notes_leave_out_a_missing_key(self):
+        scan = _helpers._ChildAttachmentScan()
+        scan.empty.append({"data": {"filename": "a.pdf"}})
+        assert "None" not in scan.notes()
+
+    def test_local_coverage_end_to_end(self, storage, monkeypatch, tmp_path):
+        (storage / "ATT00001").mkdir()
+        (storage / "ATT00001" / "a.pdf").write_bytes(b"%PDF")
+        zot = FakeZotero()
+        zot._items = [_parent("PAR00001"), _parent("PAR00002")]
+        zot._children = {"PAR00001": [_stored("ATT00001", "a.pdf")], "PAR00002": [_stored("SHELL002", "b.pdf")]}
+        zot.items = types.MethodType(
+            lambda self, start=None, limit=None, **kw: self._items[start or 0:(start or 0) + (limit or 100)], zot
+        )
+        monkeypatch.setattr("zotero_mcp.client.get_zotero_client", lambda: zot)
+        out = discovery.library_coverage(ctx=DummyContext())
+        assert "With PDF: 1" in out and "Missing PDF: 1" in out
+
+
+class TestSqliteRowsCarryMd5:
+    """SQLite rows give a stored attachment the md5 Zotero synced, as the API does."""
+
+    def _db(self, tmp_path, storage_hash):
+        import sqlite3
+
+        from test_strict_sqlite_read_tools import build_db
+
+        data_dir = tmp_path / "Zotero"
+        data_dir.mkdir()
+        db = build_db(data_dir)
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE itemAttachments SET storageHash = ? WHERE itemID = 3", (storage_hash,))
+        conn.commit()
+        conn.close()
+        return db
+
+    def test_child_carries_the_storage_hash(self, tmp_path):
+        from zotero_mcp.local_db import LocalZoteroReader
+
+        reader = LocalZoteroReader(db_path=self._db(tmp_path, "abc123"))
+        (child,) = [c for c in reader.get_children_of(["PAPER001"])["PAPER001"]
+                    if c["data"]["itemType"] == "attachment"]
+        assert child["data"]["md5"] == "abc123"
+
+    def test_child_without_a_hash_has_none(self, tmp_path):
+        from zotero_mcp.local_db import LocalZoteroReader
+
+        reader = LocalZoteroReader(db_path=self._db(tmp_path, None))
+        (child,) = [c for c in reader.get_children_of(["PAPER001"])["PAPER001"]
+                    if c["data"]["itemType"] == "attachment"]
+        assert child["data"].get("md5") is None

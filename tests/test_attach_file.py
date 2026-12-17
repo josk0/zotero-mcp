@@ -72,7 +72,7 @@ class TestScanChildAttachments:
             {"key": "ATT1", "data": {"filename": "other.pdf", "md5": "abc123"}}
         ]
         scan = _helpers._scan_child_attachments(zot, "ITEM1", filename="paper.pdf", file_md5="def456")
-        assert scan.match is None and scan.empty == [] and scan.differing == []
+        assert scan.match is None and scan.empty == []
 
     def test_none_md5_does_not_match_child_without_md5(self):
         zot = FakeZotero()
