@@ -176,6 +176,27 @@ def test_a_page_the_parser_rejects_does_not_lose_the_document(tmp_path, monkeypa
     assert doc.needs_ocr == ()
 
 
+def test_without_pymupdf_a_rejected_page_stays_blank_and_flagged(tmp_path, monkeypatch):
+    import pdf_inspector
+
+    path = _pdf(tmp_path)
+    _rejects_some_pages(monkeypatch, {1})
+
+    def positions(source, *args, **kwargs):
+        raise ValueError("PDF parsing error: couldn't parse input")
+
+    for name in ("extract_text_with_positions", "extract_text_with_positions_bytes"):
+        if hasattr(pdf_inspector, name):
+            monkeypatch.setattr(pdf_inspector, name, positions)
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
+    monkeypatch.setitem(sys.modules, "fitz", None)
+    doc = extract_pdf(path)
+    assert doc.page_numbers == (0, 1, 2)
+    assert "Body text of page 1" in doc.pages[0] and "Body text of page 3" in doc.pages[2]
+    assert doc.pages[1].strip() == ""
+    assert doc.needs_ocr == (1,)
+
+
 def test_a_capped_read_asks_only_for_the_pages_it_keeps(tmp_path, monkeypatch):
     path = _pdf(tmp_path, pages=6)
     calls = _rejects_some_pages(monkeypatch, {0})
