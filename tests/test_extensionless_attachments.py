@@ -6,6 +6,7 @@ Old Zotero snapshots are often stored under the page title with no extension
 snapshot was indexed as raw markup and a PDF as binary noise.
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -74,3 +75,39 @@ def test_a_known_suffix_is_not_second_guessed(tmp_path):
 def test_a_missing_file_falls_back_to_the_suffix(tmp_path):
     assert extract._extraction_kind(tmp_path / "gone") == "text"
     assert extract._extraction_kind(tmp_path / "gone.pdf") == "pdf"
+
+
+def test_an_xml_declaration_and_comments_before_the_first_tag_are_skipped(tmp_path):
+    path = tmp_path / "page"
+    path.write_bytes(b'<?xml version="1.0"?>\n<!-- saved --> <!-- by a browser -->\n<html><body>x</body></html>')
+    assert extract._extraction_kind(path) == "html"
+
+
+@pytest.mark.parametrize(
+    "head",
+    [b"<!DOCTYPE htmlish>", b"<?xml-stylesheet href='a'?>plain", b"<!-- never closed <html>", b"<htmlx>"],
+)
+def test_a_start_that_only_looks_like_html_stays_text(tmp_path, head):
+    path = tmp_path / "page"
+    path.write_bytes(head)
+    assert extract._extraction_kind(path) == "text"
+
+
+def test_many_comments_without_a_tag_are_decided_quickly(tmp_path):
+    path = tmp_path / "page"
+    path.write_bytes(b"<!-- a -->" * 100 + b"--> no tag here")
+    assert extract._extraction_kind(path) == "text"
+
+
+def test_a_known_suffix_never_opens_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(extract, "_sniff_kind", lambda p: pytest.fail(f"opened {p}"))
+    for name in ("a.pdf", "a.html", "a.xhtml", "a.txt", "a.md"):
+        extract._extraction_kind(tmp_path / name)
+    assert _source_for_path(tmp_path / "a.xhtml") == "html"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs on this platform")
+def test_a_fifo_is_not_opened(tmp_path):
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    assert extract._extraction_kind(fifo) == "text"  # would block forever if opened

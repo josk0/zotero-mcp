@@ -1495,11 +1495,8 @@ def select_attachment_rows(rows, priority=DEFAULT_ATTACHMENT_PRIORITY) -> list[s
 EXTRACT_REVISION = {"pdf": 1, "html": 1, "text": 1}
 
 
-#: How an HTML document starts, after an optional XML declaration and comments.
-_HTML_START = re.compile(
-    rb"(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*(?:<!doctype\s+html|<html[\s>]|<head[\s>])",
-    re.DOTALL,
-)
+#: How an HTML document's first tag starts, once any XML declaration and comments are skipped.
+_HTML_FIRST_TAG = re.compile(rb"<!doctype\s+html[\s>]|<html[\s>]|<head[\s>]")
 
 
 def _sniff_kind(path: Path) -> str | None:
@@ -1511,6 +1508,8 @@ def _sniff_kind(path: Path) -> str | None:
     mentions ``<html>`` or ``%PDF-`` later on stays text.
     """
     try:
+        if not path.is_file():  # never open a FIFO or a device: the read could block
+            return None
         with open(path, "rb") as fh:
             head = fh.read(1024)
     except OSError:
@@ -1518,7 +1517,18 @@ def _sniff_kind(path: Path) -> str | None:
     head = head.removeprefix(b"\xef\xbb\xbf").lstrip()
     if head.startswith(b"%PDF-"):
         return "pdf"
-    if _HTML_START.match(head.lower()):
+    head = head.lower()
+    if head.startswith(b"<?xml"):
+        end = head.find(b"?>")
+        if end < 0:
+            return None
+        head = head[end + 2:].lstrip()
+    while head.startswith(b"<!--"):
+        end = head.find(b"-->", 4)
+        if end < 0:
+            return None
+        head = head[end + 3:].lstrip()
+    if _HTML_FIRST_TAG.match(head):
         return "html"
     return None
 

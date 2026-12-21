@@ -190,53 +190,64 @@ def _zotero_profiles_dirs() -> list[Path]:
     return [home / ".zotero" / "zotero"]
 
 
-def _profile_start_order(profiles_dir: Path) -> list[Path]:
-    """Profile folders in the order Zotero would start them, as ``profiles.ini`` lists them.
+def _resolved(path: Path) -> Path | None:
+    """``path`` made absolute with symlinks followed, or None for a path that can't be (a NUL, a loop)."""
+    try:
+        return path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
 
-    An install's default (an ``[Install…]`` section's ``Default=``) first,
-    then the profile marked ``Default=1``, then the other listed profiles.
-    ``profiles.ini`` sits beside the ``Profiles`` folder on macOS and
-    Windows, and beside the profile folders themselves on Linux. Empty when
-    there is no readable ``profiles.ini``.
+
+def _profile_start_order(profiles_dir: Path) -> list[Path]:
+    """Profile folders in the order ``profiles.ini`` gives for starting them.
+
+    The ``Default=`` of each ``[Install…]`` section first (Firefox writes
+    these, and Zotero is built on Firefox), then the profile marked
+    ``Default=1``, then the other listed profiles, each group in file order.
+    ``profiles.ini`` sits in the profiles folder itself on Linux and beside
+    the ``Profiles`` folder on macOS and Windows; the first one that parses
+    is used. Empty when there is no readable ``profiles.ini``.
     """
     import configparser
 
-    for base in (profiles_dir.parent, profiles_dir):
+    for base in (profiles_dir, profiles_dir.parent):
         ini = base / "profiles.ini"
         if not ini.is_file():
             continue
         parser = configparser.ConfigParser(interpolation=None, strict=False)
         try:
-            parser.read(ini, encoding="utf-8")
+            if not parser.read(ini, encoding="utf-8-sig"):
+                continue
         except (configparser.Error, OSError, UnicodeDecodeError):
-            return []
+            continue  # a broken file here does not hide a good one in the other place
 
-        def resolve(value: str, relative: bool = True) -> Path:
+        def folder(value: str, relative: bool = True) -> Path | None:
             path = Path(value)
-            return (base / path if relative and not path.is_absolute() else path).resolve()
+            return _resolved(base / path if relative and not path.is_absolute() else path)
 
         installs = [
-            resolve(parser[s]["Default"]) for s in parser.sections()
+            folder(parser[s]["Default"]) for s in parser.sections()
             if s.startswith("Install") and parser[s].get("Default")
         ]
         profiles = [
             (parser[s].get("Default") == "1",
-             resolve(parser[s]["Path"], parser[s].get("IsRelative", "1") == "1"))
+             folder(parser[s]["Path"], parser[s].get("IsRelative", "1") == "1"))
             for s in parser.sections()
             if s.startswith("Profile") and parser[s].get("Path")
         ]
         marked = [path for is_default, path in profiles if is_default]
         listed = [path for _, path in profiles]
-        return list(dict.fromkeys(installs + marked + listed))
+        return [path for path in dict.fromkeys(installs + marked + listed) if path is not None]
     return []
 
 
 def _profile_prefs_files() -> list[Path]:
     """Return prefs.js files from all Zotero profiles found on this system.
 
-    The profile Zotero starts by default comes first, so a caller that takes
-    the first match reads the everyday library rather than a test profile
-    that happens to sort earlier. Profiles ``profiles.ini`` does not list
+    The profile ``profiles.ini`` marks as the default comes first, so a
+    caller that takes the first match reads the everyday library rather than
+    a test profile that happens to sort earlier. A listed profile outside the
+    profiles folder is included. Profiles ``profiles.ini`` does not list
     follow, by name.
     """
     prefs_files: list[Path] = []
@@ -244,23 +255,41 @@ def _profile_prefs_files() -> list[Path]:
         if not profiles_dir.is_dir():
             continue
         found = sorted(profiles_dir.glob("*/prefs.js"))
-        rank = {folder: i for i, folder in enumerate(_profile_start_order(profiles_dir))}
-        prefs_files.extend(sorted(found, key=lambda p: rank.get(p.parent.resolve(), len(rank))))
+        order = _profile_start_order(profiles_dir)
+        if not order:
+            prefs_files.extend(found)
+            continue
+        rank = {path: i for i, path in enumerate(order)}
+        by_folder: dict[Path, Path] = {}
+        for prefs in found + [path / "prefs.js" for path in order]:
+            key = _resolved(prefs.parent)
+            if key is not None and key not in by_folder and prefs.is_file():
+                by_folder[key] = prefs
+        ranked = sorted(by_folder.items(), key=lambda kv: (rank.get(kv[0], len(rank)), str(kv[1])))
+        prefs_files.extend(prefs for _, prefs in ranked)
     return prefs_files
 
 
 def _data_dirs_from_profiles() -> list[Path]:
-    """Collect custom data directories declared in Zotero profiles.
+    """The data directory of each Zotero profile, in :func:`_profile_prefs_files` order.
 
     A user-configured data directory is stored as the
     ``extensions.zotero.dataDir`` preference in the profile directory's
-    prefs.js — not inside the data directory itself.
+    prefs.js — not inside the data directory itself. A profile without that
+    preference uses Zotero's default, ``~/Zotero``; it is listed in the
+    profile's place, so a default profile that keeps the default directory
+    still comes before a test profile with a custom one. With a single
+    profile, only a custom directory is listed: the caller tries ``~/Zotero``
+    last anyway.
     """
+    prefs_files = _profile_prefs_files()
     data_dirs: list[Path] = []
-    for prefs_path in _profile_prefs_files():
+    for prefs_path in prefs_files:
         data_dir = _read_string_pref(prefs_path, "extensions.zotero.dataDir")
         if data_dir:
             data_dirs.append(Path(data_dir))
+        elif len(prefs_files) > 1:
+            data_dirs.append(Path.home() / "Zotero")
     return data_dirs
 
 
