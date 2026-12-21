@@ -1,0 +1,85 @@
+"""Profiles are tried in the order Zotero itself would start them.
+
+With a test or development profile beside the everyday one, reading every
+prefs.js in name order let "beaver-dev-staging-cli-test" beat
+"r6w3wjza.default", so a CLI run without ZOTERO_DB_PATH read the test library.
+"""
+
+from pathlib import Path
+
+import pytest
+
+import zotero_mcp.local_db as local_db
+
+
+def _profile(root: Path, name: str, data_dir: Path) -> None:
+    folder = root / "Profiles" / name
+    folder.mkdir(parents=True)
+    (folder / "prefs.js").write_text(f'user_pref("extensions.zotero.dataDir", "{data_dir}");\n', encoding="utf-8")
+    (data_dir).mkdir(parents=True, exist_ok=True)
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    root = tmp_path / "Zotero"
+    monkeypatch.setattr(local_db, "_zotero_profiles_dirs", lambda: [root / "Profiles"])
+    return root
+
+
+def _names(files):
+    return [p.parent.name for p in files]
+
+
+def test_the_default_profile_comes_before_one_that_sorts_first(root, tmp_path):
+    _profile(root, "beaver-dev-staging-cli-test", tmp_path / "Zotero test")
+    _profile(root, "r6w3wjza.default", tmp_path / "Zotero main")
+    (root / "profiles.ini").write_text(
+        "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/r6w3wjza.default\nDefault=1\n\n"
+        "[General]\nStartWithLastProfile=1\nVersion=2\n",
+        encoding="utf-8",
+    )
+    assert _names(local_db._profile_prefs_files()) == ["r6w3wjza.default", "beaver-dev-staging-cli-test"]
+    assert local_db._data_dirs_from_profiles()[0] == tmp_path / "Zotero main"
+
+
+def test_an_install_default_beats_the_profile_marked_default(root, tmp_path):
+    for name in ("a.one", "b.two", "c.three"):
+        _profile(root, name, tmp_path / name)
+    (root / "profiles.ini").write_text(
+        "[Install4F96D1932A9F858E]\nDefault=Profiles/c.three\nLocked=1\n\n"
+        "[Profile0]\nName=one\nIsRelative=1\nPath=Profiles/a.one\n\n"
+        "[Profile1]\nName=two\nIsRelative=1\nPath=Profiles/b.two\nDefault=1\n",
+        encoding="utf-8",
+    )
+    assert _names(local_db._profile_prefs_files()) == ["c.three", "b.two", "a.one"]
+
+
+def test_an_absolute_profile_path_is_matched(root, tmp_path):
+    _profile(root, "a.first", tmp_path / "first")
+    _profile(root, "z.main", tmp_path / "main")
+    (root / "profiles.ini").write_text(
+        f"[Profile0]\nName=main\nIsRelative=0\nPath={root / 'Profiles' / 'z.main'}\nDefault=1\n",
+        encoding="utf-8",
+    )
+    assert _names(local_db._profile_prefs_files()) == ["z.main", "a.first"]
+
+
+def test_without_a_readable_profiles_ini_the_order_is_by_name(root, tmp_path):
+    _profile(root, "b.second", tmp_path / "b")
+    _profile(root, "a.first", tmp_path / "a")
+    assert _names(local_db._profile_prefs_files()) == ["a.first", "b.second"]
+    (root / "profiles.ini").write_bytes(b"\x00garbage without sections")
+    assert _names(local_db._profile_prefs_files()) == ["a.first", "b.second"]
+
+
+def test_on_linux_profiles_ini_sits_beside_the_profile_folders(tmp_path, monkeypatch):
+    root = tmp_path / ".zotero" / "zotero"
+    monkeypatch.setattr(local_db, "_zotero_profiles_dirs", lambda: [root])
+    for name in ("aaa.test", "zzz.default"):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / "prefs.js").write_text("", encoding="utf-8")
+    (root / "profiles.ini").write_text(
+        "[Profile0]\nName=default\nIsRelative=1\nPath=zzz.default\nDefault=1\n", encoding="utf-8"
+    )
+    assert _names(local_db._profile_prefs_files()) == ["zzz.default", "aaa.test"]

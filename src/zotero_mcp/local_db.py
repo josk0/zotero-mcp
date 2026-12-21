@@ -190,12 +190,62 @@ def _zotero_profiles_dirs() -> list[Path]:
     return [home / ".zotero" / "zotero"]
 
 
+def _profile_start_order(profiles_dir: Path) -> list[Path]:
+    """Profile folders in the order Zotero would start them, as ``profiles.ini`` lists them.
+
+    An install's default (an ``[Install…]`` section's ``Default=``) first,
+    then the profile marked ``Default=1``, then the other listed profiles.
+    ``profiles.ini`` sits beside the ``Profiles`` folder on macOS and
+    Windows, and beside the profile folders themselves on Linux. Empty when
+    there is no readable ``profiles.ini``.
+    """
+    import configparser
+
+    for base in (profiles_dir.parent, profiles_dir):
+        ini = base / "profiles.ini"
+        if not ini.is_file():
+            continue
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            parser.read(ini, encoding="utf-8")
+        except (configparser.Error, OSError, UnicodeDecodeError):
+            return []
+
+        def resolve(value: str, relative: bool = True) -> Path:
+            path = Path(value)
+            return (base / path if relative and not path.is_absolute() else path).resolve()
+
+        installs = [
+            resolve(parser[s]["Default"]) for s in parser.sections()
+            if s.startswith("Install") and parser[s].get("Default")
+        ]
+        profiles = [
+            (parser[s].get("Default") == "1",
+             resolve(parser[s]["Path"], parser[s].get("IsRelative", "1") == "1"))
+            for s in parser.sections()
+            if s.startswith("Profile") and parser[s].get("Path")
+        ]
+        marked = [path for is_default, path in profiles if is_default]
+        listed = [path for _, path in profiles]
+        return list(dict.fromkeys(installs + marked + listed))
+    return []
+
+
 def _profile_prefs_files() -> list[Path]:
-    """Return prefs.js files from all Zotero profiles found on this system."""
+    """Return prefs.js files from all Zotero profiles found on this system.
+
+    The profile Zotero starts by default comes first, so a caller that takes
+    the first match reads the everyday library rather than a test profile
+    that happens to sort earlier. Profiles ``profiles.ini`` does not list
+    follow, by name.
+    """
     prefs_files: list[Path] = []
     for profiles_dir in _zotero_profiles_dirs():
-        if profiles_dir.is_dir():
-            prefs_files.extend(sorted(profiles_dir.glob("*/prefs.js")))
+        if not profiles_dir.is_dir():
+            continue
+        found = sorted(profiles_dir.glob("*/prefs.js"))
+        rank = {folder: i for i, folder in enumerate(_profile_start_order(profiles_dir))}
+        prefs_files.extend(sorted(found, key=lambda p: rank.get(p.parent.resolve(), len(rank))))
     return prefs_files
 
 
