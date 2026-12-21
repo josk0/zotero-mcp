@@ -1495,14 +1495,49 @@ def select_attachment_rows(rows, priority=DEFAULT_ATTACHMENT_PRIORITY) -> list[s
 EXTRACT_REVISION = {"pdf": 1, "html": 1, "text": 1}
 
 
+#: How an HTML document starts, after an optional XML declaration and comments.
+_HTML_START = re.compile(
+    rb"(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*(?:<!doctype\s+html|<html[\s>]|<head[\s>])",
+    re.DOTALL,
+)
+
+
+def _sniff_kind(path: Path) -> str | None:
+    """``"pdf"`` or ``"html"`` when the file's first bytes say so, else None.
+
+    For names that do not say what the file is: old snapshots stored under
+    the page title with no extension, or under the URL's script name
+    (``retrieve.cgi``). Only the start of the file counts, so a text file that
+    mentions ``<html>`` or ``%PDF-`` later on stays text.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(1024)
+    except OSError:
+        return None
+    head = head.removeprefix(b"\xef\xbb\xbf").lstrip()
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    if _HTML_START.match(head.lower()):
+        return "html"
+    return None
+
+
 def _extraction_kind(path: str | Path) -> str:
-    """``"pdf"``, ``"html"`` or ``"text"``: which parser :func:`extract_file` runs for ``path``."""
-    suffix = Path(path).suffix.lower()
+    """``"pdf"``, ``"html"`` or ``"text"``: which parser :func:`extract_file` runs for ``path``.
+
+    A known suffix decides; any other name is decided by the file's first
+    bytes (:func:`_sniff_kind`), falling back to plain text.
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
     if suffix == ".pdf":
         return "pdf"
     if suffix in _HTML_SUFFIXES:
         return "html"
-    return "text"
+    if suffix in _TEXTUAL_SUFFIXES:
+        return "text"
+    return _sniff_kind(path) or "text"
 
 
 @functools.cache
