@@ -159,3 +159,29 @@ def test_a_broken_profiles_ini_in_one_place_does_not_hide_a_good_one_in_the_othe
         "[Profile0]\nName=default\nIsRelative=1\nPath=zotero/zzz.default\nDefault=1\n", encoding="utf-8"
     )
     assert _names(local_db._profile_prefs_files()) == ["zzz.default", "aaa.test"]
+
+
+def test_an_empty_profiles_ini_does_not_hide_the_other_one(root, tmp_path):
+    _profile(root, "a.first", tmp_path / "a")
+    _profile(root, "z.main", tmp_path / "z")
+    (root / "Profiles" / "profiles.ini").write_text("[General]\nVersion=2\n", encoding="utf-8")
+    (root / "profiles.ini").write_text(
+        "[Profile0]\nName=main\nIsRelative=1\nPath=Profiles/z.main\nDefault=1\n", encoding="utf-8"
+    )
+    assert _names(local_db._profile_prefs_files()) == ["z.main", "a.first"]
+
+
+@pytest.mark.parametrize("custom", [True, False])
+def test_with_one_profile_the_reader_opens_what_it_opened_before(root, tmp_path, monkeypatch, custom):
+    home = tmp_path / "home"
+    (home / "Zotero").mkdir(parents=True)
+    (home / "Zotero" / "zotero.sqlite").write_bytes(b"")
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.delenv("ZOTERO_DB_PATH", raising=False)
+    _profile(root, "only.default", tmp_path / "custom" if custom else None)
+    (root / "profiles.ini").write_text(
+        "[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/only.default\nDefault=1\n", encoding="utf-8"
+    )
+    assert local_db._data_dirs_from_profiles() == ([tmp_path / "custom"] if custom else [])
+    expected = tmp_path / "custom" if custom else home / "Zotero"
+    assert local_db.LocalZoteroReader().db_path == str(expected / "zotero.sqlite")

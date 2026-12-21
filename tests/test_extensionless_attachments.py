@@ -111,3 +111,15 @@ def test_a_fifo_is_not_opened(tmp_path):
     fifo = tmp_path / "pipe"
     os.mkfifo(fifo)
     assert extract._extraction_kind(fifo) == "text"  # would block forever if opened
+
+
+def test_every_prologue_at_once_still_finds_the_first_tag(tmp_path):
+    path = tmp_path / "page"
+    path.write_bytes(b'\xef\xbb\xbf \n<?xml version="1.0"?><!-- a -->\n<!-- b --><HEAD><title>t</title></HEAD>')
+    assert extract._extraction_kind(path) == "html"
+
+
+def test_a_txt_file_that_starts_like_a_pdf_stays_text(tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(b"%PDF-1.4 is the header PDFs start with\n")
+    assert extract._extraction_kind(notes) == "text"

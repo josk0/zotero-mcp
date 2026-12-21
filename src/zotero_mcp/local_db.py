@@ -205,8 +205,8 @@ def _profile_start_order(profiles_dir: Path) -> list[Path]:
     these, and Zotero is built on Firefox), then the profile marked
     ``Default=1``, then the other listed profiles, each group in file order.
     ``profiles.ini`` sits in the profiles folder itself on Linux and beside
-    the ``Profiles`` folder on macOS and Windows; the first one that parses
-    is used. Empty when there is no readable ``profiles.ini``.
+    the ``Profiles`` folder on macOS and Windows; the first one that lists
+    a usable profile is used. Empty when there is no readable ``profiles.ini``.
     """
     import configparser
 
@@ -237,7 +237,9 @@ def _profile_start_order(profiles_dir: Path) -> list[Path]:
         ]
         marked = [path for is_default, path in profiles if is_default]
         listed = [path for _, path in profiles]
-        return [path for path in dict.fromkeys(installs + marked + listed) if path is not None]
+        order = [path for path in dict.fromkeys(installs + marked + listed) if path is not None]
+        if order:
+            return order
     return []
 
 
