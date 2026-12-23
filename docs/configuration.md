@@ -322,6 +322,22 @@ The file's own record keeps its whole text, and passage offsets, pages and secti
 
 Changing this setting does not re-split files that are already indexed, as with `chunk_size` and `overlap`: it applies to files indexed or changed from then on. To apply it to the whole index, turn it on before the first `update-db`, or run `zotero-mcp update-db --force-rebuild`, which embeds everything again and is billed by a paid embedding API.
 
+### Which libraries are indexed
+
+`zotero-mcp update-db --fulltext` reads the local Zotero database and indexes every library in it: your personal library and all group libraries. Plain `update-db` and the automatic updates index the active library. To limit both, list the libraries under `semantic_search.library_ids`:
+
+```json
+{
+  "semantic_search": {
+    "library_ids": [0]
+  }
+}
+```
+
+`0` is your personal library; a group library is named by its group ID (`zotero_list_libraries` shows them). Text from other libraries is then not read and not sent to an embedding API, and an update started while another library is active does nothing. A single ID without the brackets works too. Any other value, or a config file that cannot be read, stops the update with an error; remove the key to index every library again. Records of a library that is already in the index stay there until `update-db --force-rebuild`.
+
+A preprint is left out of a `--fulltext` index when the same library holds its journal article. A copy in another library does not count.
+
 ### What the index holds
 
 Every record is keyed by the Zotero key of the thing it describes:
